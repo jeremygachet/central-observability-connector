@@ -58,7 +58,7 @@ Three kinds of text are used below:
 | `http_calls` | integer | Blocking outgoing HTTP calls made with the functions of WordPress, not directly with cURL; 1,000,000 at most |
 | `http_calls_failed` | integer | Of these, failed or answered with 400 or more; 1,000,000 at most |
 | `http_calls_ms` | number | Time spent in these calls, 86,400,000 at most |
-| `http_call_host` | text | Host of the worst call (a failure first, then the slowest), only if it failed or took 1 second or more. Lower case, 253 characters at most; labels of `a-z 0-9 _ -` or `{redacted}`; `ip` for an IP address; the last label is never a number, decimal or hexadecimal (`0x…`); `{request}` for a host sent by the visitor. Removed if invalid |
+| `http_call_host` | text | Host of the worst call (a failure first, then the slowest), only if it failed or took 1 second or more. Lower case, 253 characters at most; labels of `a-z 0-9 _ -` or `{redacted}`; `ip` for an IP address; the last label is never a number, decimal or hexadecimal (`0x…`); `{request}` for a host sent by the visitor, or a part of one (`api.example.com` after `example.com`), and for every host during an XML-RPC request. Only the current request is compared: a host given earlier, and called later by WP-Cron, is recorded. Removed if invalid |
 | `http_call_ms` | number | Duration of that call, 86,400,000 at most |
 | `http_call_error` | text | If that call failed: `timeout`, `dns`, `connect`, `tls`, `blocked`, `other`, or the status code from 400 (`"503"`) |
 | `mail_failures` | integer | E-mails that WordPress could not hand over, 1,000,000 at most |
@@ -113,7 +113,8 @@ single update whose download fails, and the deactivation of this plugin itself: 
 | `outcome` | text | `ok` or `failed`, absent when unknown: when several updates are made at once, WordPress only gives the last result |
 
 A plugin or theme replaced by an uploaded zip is `plugin_installed` or `theme_installed`. An automatic update of WordPress that fails
-and is then undone gives two `core_updated` with `ok`: compare with `wp_version`.
+and is then undone gives two `core_updated` with `ok`: compare with `wp_version`. When WordPress undoes the automatic update of a
+plugin that causes a fatal error, only `plugin_updated` with `ok` is seen. A parent theme installed along with its child is not seen.
 
 ## `admin_login`: an administrator logged in
 

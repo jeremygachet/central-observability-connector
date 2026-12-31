@@ -4,6 +4,7 @@
  *
  * Not seen: plugins that use cURL or Guzzle directly, and a call that never comes back. A call made inside another one
  * restarts the clock.
+ * A host is only compared with the current request: one that a visitor gave earlier, and that WP-Cron calls later, is recorded.
  *
  * @package CentralObservabilityConnector
  */
@@ -12,10 +13,12 @@ namespace CentralObservabilityConnector;
 
 defined( 'ABSPATH' ) || exit;
 
-const SLOW_CALL_MS       = 1000; // From there on, or after a failure, the host is worth recording.
-const MAX_CALLS          = 1000000;
-const MAX_DURATION_MS    = 86400000;
-const MAX_EXAMINED_BYTES = 262144; // Of what the visitor sent. Above, any host counts as theirs.
+const SLOW_CALL_MS    = 1000; // From there on, or after a failure, the host is worth recording.
+const MAX_CALLS       = 1000000;
+const MAX_DURATION_MS = 86400000;
+// Of what the visitor sent. Above, any host counts as theirs.
+const MAX_EXAMINED_BYTES = 262144;
+const MAX_EXAMINED_BODY  = 65536;
 
 /**
  * Starts the clock, after every other filter: an answer supplied by another plugin is not a call.
@@ -64,7 +67,8 @@ function count_outgoing_call( $response, $context = '', $library = '', $args = a
  */
 function outgoing_error( $response ): ?string {
 	if ( ! is_wp_error( $response ) ) {
-		$status = (int) wp_remote_retrieve_response_code( $response );
+		// Another plugin can fire the same hook with an object, which WordPress cannot read.
+		$status = is_array( $response ) ? (int) wp_remote_retrieve_response_code( $response ) : 0;
 		return $status < 400 ? null : ( $status > 999 ? 'other' : (string) $status );
 	}
 	if ( 'http_request_not_executed' === $response->get_error_code() ) {
@@ -132,7 +136,8 @@ function outgoing_host( string $host ): ?string {
 		}
 	}
 	// Every visitor sends the name of the site itself, which reveals nothing.
-	if ( wp_parse_url( (string) get_option( 'home' ), PHP_URL_HOST ) !== $host && host_sent_by_visitor( $host ) ) {
+	$own = strtolower( (string) wp_parse_url( (string) get_option( 'home' ), PHP_URL_HOST ) );
+	if ( $own !== $host && host_sent_by_visitor( $host, $own ) ) {
 		return '{request}';
 	}
 	// What looks like an identifier: a number, four digits or more, a long mixture of letters and digits, a very long word.
@@ -142,19 +147,21 @@ function outgoing_host( string $host ): ?string {
 
 /**
  * Whether the visitor sent this host (pingback, preview of a link): it may then say something about them.
- * A simple search of the full name in the address, the parameters, the headers and the body. In doubt, the answer is yes.
+ * A search of the full name, and of the name without its first label, in the address, the parameters, the headers and the body.
+ * In doubt, the answer is yes.
  *
  * @param string $host Host in lower case.
+ * @param string $own  Host of this site, in lower case.
  */
-function host_sent_by_visitor( string $host ): bool {
+function host_sent_by_visitor( string $host, string $own ): bool {
+	if ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) {
+		return true; // Anybody can send a pingback, and its XML can write a name in many ways.
+	}
 	// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- only compared in memory; cleaning the values would hide a match.
 	$headers = array_filter( $_SERVER, fn( $name ) => str_starts_with( (string) $name, 'HTTP_' ), ARRAY_FILTER_USE_KEY );
-	$body    = (string) file_get_contents( 'php://input', false, null, 0, MAX_EXAMINED_BYTES + 1 );
+	$body    = (string) file_get_contents( 'php://input', false, null, 0, MAX_EXAMINED_BODY + 1 );
 	$sent    = array( $_SERVER['REQUEST_URI'] ?? '', $_GET, $_POST, $_COOKIE, $headers, $body );
 	// phpcs:enable
-	if ( strlen( $body ) <= MAX_EXAMINED_BYTES ) {
-		$sent[] = json_decode( $body, true ); // The raw text may write a letter as \u0061.
-	}
 	$text = '';
 	array_walk_recursive(
 		$sent,
@@ -164,8 +171,29 @@ function host_sent_by_visitor( string $host ): bool {
 			}
 		}
 	);
-	return strlen( $text ) > MAX_EXAMINED_BYTES
-		|| 0 !== preg_match( '/(?<![a-z0-9_-])' . preg_quote( $host, '/' ) . '(?![a-z0-9_-])/', strtolower( rawurldecode( rawurldecode( $text ) ) ) );
+	if ( strlen( $body ) > MAX_EXAMINED_BODY || strlen( $text ) > MAX_EXAMINED_BYTES ) {
+		return true;
+	}
+	$pattern = fn( string $name ): string => '/(?<![a-z0-9_-])' . preg_quote( $name, '/' ) . '(?![a-z0-9_-])/';
+	$parent  = substr_count( $host, '.' ) > 1 ? explode( '.', $host, 2 )[1] : null;
+	for ( $decoded = 0; $decoded < 4; $decoded++ ) {
+		$plain = strtolower( $text );
+		if ( 0 !== preg_match( $pattern( $host ), $plain ) ) {
+			return true;
+		}
+		// Every visitor sends the name of the site, which would hide each of its neighbours: "api.example.com" for "www.example.com".
+		$others = null === $parent ? '' : preg_replace( '/(?<![a-z0-9_.-])' . preg_quote( $own, '/' ) . '(?![a-z0-9_.-])/', '', $plain );
+		if ( null !== $parent && ( null === $others || 0 !== preg_match( $pattern( $parent ), $others ) ) ) {
+			return true;
+		}
+		// The same letter can be written %61, &#97; or \u0061, and these forms can be nested.
+		$text = html_entity_decode( rawurldecode( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		$text = preg_replace_callback( '/\\\\+u00([0-7][0-9a-f])/i', fn( $m ) => chr( (int) hexdec( $m[1] ) ), $text );
+		if ( null === $text ) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /**
