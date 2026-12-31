@@ -31,6 +31,9 @@ add_filter( 'pre_http_request', function ( $previous, $args, $url ) {
 		'filename' => $args['filename'], 'body' => $args['stream'] ? '' : $body );
 }, 10, 3 );
 // Like some plugins: a blank line as soon as it is loaded, or the REST API opened too early.
+if ( isset( $_SERVER['HTTP_X_TEST_MEMORY'] ) ) {
+	ini_set( 'memory_limit', $_SERVER['HTTP_X_TEST_MEMORY'] );
+}
 if ( get_option( 'test_blank_line' ) ) {
 	echo "\n";
 }
@@ -56,6 +59,15 @@ add_action( 'test_task_memory', function () {
 	}
 } );
 add_action( 'test_task_exit', fn() => exit );
+// An error before the tasks, in a hook whose name is also in a global variable, as any plugin may leave one.
+foreach ( array( 'init', 'wp_loaded' ) as $test_hook ) {
+	add_action( $test_hook, function () use ( $test_hook ) {
+		if ( ( $_GET['test_global_hook'] ?? '' ) === $test_hook ) {
+			$GLOBALS['hook'] = $test_hook;
+			throw new LogicException( 'secret-message' );
+		}
+	} );
+}
 // Only ours: WordPress adds its own tasks on every visit where they are missing.
 add_filter( 'pre_reschedule_event', fn( $result, $event ) => isset( $_GET['test_no_reschedule'] ) && str_starts_with( $event->hook, 'test_' ) ? false : $result, 10, 2 );
 add_filter( 'pre_unschedule_event', fn( $result, $time, $hook ) => isset( $_GET['test_no_unschedule'] ) && str_starts_with( $hook, 'test_' ) ? false : $result, 10, 3 );
@@ -77,7 +89,10 @@ add_action( 'init', function () {
 		$GLOBALS['wpdb']->query( 'START TRANSACTION' );
 	}
 	if ( isset( $_GET['test_basedir'] ) ) {
-		ini_set( 'open_basedir', '/var/www/html' ); // The temporary folder becomes forbidden, as with some hosts.
+		// The temporary folder becomes forbidden, as with some hosts; "strict": index.php too, which is in every stack.
+		$allowed = array_diff( glob( ABSPATH . '*' ), array( ABSPATH . 'index.php' ) );
+		ini_set( 'open_basedir', 'strict' === $_GET['test_basedir'] ? implode( ':', $allowed ) : '/var/www/html' );
+		'strict' === $_GET['test_basedir'] && define( 'WP_SANDBOX_SCRAPING', true ); // The error page of WordPress would look for a forbidden file before us.
 	}
 	register_post_type( 'book', array( 'public' => true, 'has_archive' => true, 'show_in_rest' => true, 'rest_base' => 'books', 'label' => 'Books' ) );
 	if ( isset( $_GET['test_session'] ) ) {

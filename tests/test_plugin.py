@@ -182,6 +182,11 @@ class FatalErrors(unittest.TestCase):
         # Even when PHP writes nothing after the message, a file that does not exist is never recorded.
         e = recorded("/?test_talkative=" + urllib.parse.quote(trace))[1]
         self.assertNotIn("jane", json.dumps(e))
+        # Without the place of the error just before it, the stack is not the one PHP writes, even if its files exist.
+        for text in ("x\nStack trace:\n#0 /var/www/html/wp-login.php(7): g()", "x in /x.php:1\nStack trace:\n#0 /var/www/html/wp-login.php(7): g()"):
+            self.assertNotIn("fatal_stack", recorded("/?test_talkative=" + urllib.parse.quote(text))[1])
+        for place in ("", " in /x.php:11", " in /x.php:2", " in /y.php:1", " in /x.php:1 "):
+            self.assertNotIn("fatal_stack", self.describe(1, f"Uncaught DomainException: x{place}\nStack trace:\n#0 /var/www/html/wp-login.php(7): g()"))
         # Nor is a text that does not come from an exception read as a stack.
         self.assertNotIn("fatal_stack", self.describe(1, trace))
         self.assertNotIn("fatal_stack", self.describe(256, "Uncaught " + trace))
@@ -264,6 +269,14 @@ class FatalErrors(unittest.TestCase):
             wp("option", "update", "centobs_ip_list_enabled", "0")
             wp("option", "delete", "centobs_ip_list_file", check=False)
 
+    def test_error_visible_when_a_file_of_the_stack_is_forbidden(self):
+        # Looking for such a file causes a warning, which would replace the error.
+        before = last_id()
+        self.assertIn("last=1:Uncaught DomainException", visit("/?test_reader=1&test_exception=1&test_basedir=strict")[2])
+        stack = events(before)[0]["fatal_stack"]
+        self.assertTrue(any(frame.startswith("wp-includes/") for frame in stack))
+        self.assertFalse(any(frame.startswith("index.php") for frame in stack))
+
     def test_error_visible_when_the_table_is_locked_or_missing(self):
         path = "/?test_reader=1&test_exception=1"
         try:
@@ -297,12 +310,15 @@ class Background(unittest.TestCase):
         sql(f"UPDATE wp_options SET option_value = UNHEX('{self.saved}') WHERE option_name = 'cron'")
         sql("DELETE FROM wp_options WHERE option_name LIKE '%doing_cron'")
 
-    def run_tasks(self, *hooks, schedule="b:0;", query=""):
-        """Makes these tasks the only ones, then runs WP-Cron. In SQL: wp-cli would start WP-Cron itself, and take its lock."""
+    def set_tasks(self, *hooks, schedule="b:0;"):
+        """Makes these tasks the only ones. In SQL: wp-cli would start WP-Cron itself, and take its lock."""
         event = f'a:1:{{s:32:"{hashlib.md5(b"a:0:{}").hexdigest()}";a:3:{{s:8:"schedule";{schedule}s:8:"interval";i:3600;s:4:"args";a:0:{{}}}}}}'
         tasks = "".join(f's:{len(h)}:"{h}";{event}' for h in hooks)
         cron = f'a:2:{{i:{int(time.time()) - 1};a:{len(hooks)}:{{{tasks}}}s:7:"version";i:2;}}'
         sql(f"DELETE FROM wp_options WHERE option_name LIKE '%doing_cron'; UPDATE wp_options SET option_value = '{cron}' WHERE option_name = 'cron'")
+
+    def run_tasks(self, *hooks, schedule="b:0;", query=""):
+        self.set_tasks(*hooks, schedule=schedule)
         return recorded("/wp-cron.php" + query)[1]
 
     def test_task_that_ends_in_a_fatal_error(self):
@@ -323,6 +339,10 @@ class Background(unittest.TestCase):
         self.assertEqual((e["route"], e["fatal"]), ("cron", True))
         self.assertNotIn("cron_hook", e)
         self.assertNotIn("cron_hook", recorded("/?test_exception=1")[1])
+        for hook in ("init", "wp_loaded"):
+            e = self.run_tasks("test_task_harmless", query=f"?test_global_hook={hook}")
+            self.assertEqual((e["route"], e["fatal"]), ("cron", True))
+            self.assertNotIn("cron_hook", e)
 
     def test_task_that_cannot_be_rescheduled(self):
         e = self.run_tasks("test_task_a", "test_task_b", schedule='s:6:"hourly";', query="?test_no_reschedule=1")
@@ -341,6 +361,7 @@ class Background(unittest.TestCase):
             "wp_version_check": "wp_version_check", "action_scheduler/run.queue-v2": "action_scheduler/run.queue-v2", "mail-2.0.1": "mail-2.0.1",
             "send_reminder_123456": "send_reminder_{redacted}", "sync_9f8e7d6c5b_now": "sync_{redacted}_now", "call_06-12-34-56-78": "call_{redacted}",
             "job_550e8400-e29b-41d4-a716-446655440000": "job_{redacted}", "job_aGhKjLmNbVcXz1Qw": "job_{redacted}", "job_" + "a" * 41: "job_{redacted}",
+            "call_06_a_12_b": "call_{redacted}_a_{redacted}_b", "v2_sync_3x_now_41": "{redacted}_sync_{redacted}_now_{redacted}",
             "jane.doe@example.com": "other", "send mail": "other", "envoyé": "other", "": "other", "a\n": "other", "a" * 40 + "_" + "b" * 40: "other",
             "_".join(["1234", "a"] * 11): "other",  # Longer than 80 characters once redacted.
         }
@@ -896,6 +917,21 @@ class Sizes(unittest.TestCase):
             seen += [json.loads(line) for line in lines]
         self.assertEqual([int(e["event_id"].split("-")[1]) for e in seen if e["event_name"] == "request"], numbers)
 
+    def test_page_limited_in_rows(self):
+        # WordPress leaves 40 MB to a page by default: 5,000 of these rows would not fit, nor would they at any later pull.
+        token = set_token()
+        self.fill(5000)
+        code, h, body = visit(f"{PULL}?limit=5000", headers={"X-Centobs-Token": token, "X-Test-Memory": "40M"})
+        self.assertEqual((code, h["X-Centobs-More"]), (200, "1"))
+        self.assertLessEqual(len(body), 1024 * 1000)
+        php("with_short_waits( fn() => empty_buffer() );")
+        add_rows(1500, int(time.time() * 1000) - 60000, '{"event_name":"request"}')
+        _, h, _ = pull(token, limit=5000)
+        self.assertEqual((h["X-Centobs-Count"], h["X-Centobs-More"]), ("1000", "1"))
+        _, h, _ = pull(token, h["X-Centobs-Cursor"], 5000)
+        self.assertGreaterEqual(int(h["X-Centobs-Count"]), 500)
+        self.assertEqual(h["X-Centobs-More"], "0")
+
     @classmethod
     def tearDownClass(cls):
         php("with_short_waits( fn() => empty_buffer() );")
@@ -1433,6 +1469,22 @@ class KnownLimits(unittest.TestCase):
                 self.assertIn(visit(f"/hello-world/?{case}=1")[0], (200, 500))
                 self.assertEqual(events(before), [])
                 self.assertEqual(recorded("/hello-world/")[1]["route"], "page:post")
+
+    def test_failed_task_with_alternate_wp_cron(self):
+        # WordPress then runs the tasks inside a visit, in a function: nothing tells which hook is the task.
+        background = Background()
+        background.setUp()
+        wp("config", "set", "ALTERNATE_WP_CRON", "true", "--raw")
+        try:
+            time.sleep(3)
+            background.set_tasks("test_task_exception")
+            e = recorded("/hello-world/")[1]
+            self.assertTrue(e["fatal"])
+            self.assertNotIn("cron_hook", e)
+        finally:
+            wp("config", "delete", "ALTERNATE_WP_CRON")
+            time.sleep(3)
+            background.tearDown()
 
 
 class Settings(unittest.TestCase):
