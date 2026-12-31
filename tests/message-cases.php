@@ -368,7 +368,7 @@ namespace CentralObservabilityConnector {
 	printf( "Worst call: %.2f ms (%s). Message of 10 MB: %.2f ms. Memory of the worst call, at most: %.1f MB\n", $worst[0], $worst[1], $huge, $memory / 1048576 );
 	echo 'Worst per kind of values, in ms: ', show( $by_values ), "\n";
 	printf( "Ordinary message, 64 KB of values: %.2f ms\n", $usual );
-	// Measured: 8 and 17 ms on a quiet machine. The limits are far above, to catch a mistake in a pattern and not a busy machine.
+	// Measured on a machine doing other work: 7 to 18 ms and 11 to 25 ms. The limits are far above: they catch a slow pattern, not a busy machine.
 	// The interpreted regex engine is about three times slower; few servers use it.
 	$factor = ini_get( 'pcre.jit' ) ? 1 : 3;
 	if ( $usual >= 40 * $factor || $worst[0] >= 80 * $factor ) {
