@@ -42,6 +42,7 @@ require __DIR__ . '/includes/threats.php';
 require __DIR__ . '/includes/ip-lookup.php';
 require __DIR__ . '/includes/ip-list.php';
 require __DIR__ . '/includes/rest-routes.php';
+require __DIR__ . '/includes/fatal-errors.php';
 require __DIR__ . '/includes/request.php';
 require __DIR__ . '/includes/site-state.php';
 require __DIR__ . '/includes/pull.php';
