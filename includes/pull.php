@@ -10,8 +10,7 @@ namespace CentralObservabilityConnector;
 
 defined( 'ABSPATH' ) || exit;
 
-// phpcs:disable WordPress.DB.DirectDatabaseQuery -- the plugin's own table, which a cache would make wrong.
-// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- only the table name, built from $wpdb->prefix.
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own table, which a cache would make wrong.
 
 const REST_NAMESPACE = 'central-observability-connector/v1';
 const REST_PATH      = '/events';
@@ -20,12 +19,12 @@ const TOKEN_FORMAT   = '/^centobs_[A-Za-z0-9_-]{43}$/D'; // As made by collector
 
 /** The token presented in X-Centobs-Token or "Authorization: Bearer", or an empty string if it does not have the exact format. */
 function presented_token(): string {
-	$token = raw_server_value( 'HTTP_X_CENTOBS_TOKEN', 100 );
+	$token = server_value( 'HTTP_X_CENTOBS_TOKEN' );
 	if ( preg_match( TOKEN_FORMAT, $token ) ) {
 		return $token;
 	}
-	$header = raw_server_value( 'HTTP_AUTHORIZATION', 200 );
-	$header = '' === $header ? raw_server_value( 'REDIRECT_HTTP_AUTHORIZATION', 200 ) : $header;
+	$header = server_value( 'HTTP_AUTHORIZATION' );
+	$header = '' === $header ? server_value( 'REDIRECT_HTTP_AUTHORIZATION' ) : $header;
 	if ( '' === $header && function_exists( 'getallheaders' ) ) { // Apache does not always pass it on otherwise.
 		$header = (string) ( array_change_key_case( getallheaders() )['authorization'] ?? '' );
 	}
@@ -118,7 +117,8 @@ function pull_status( string $stream ): array {
 
 /** Highest number already deleted. */
 function last_deleted_id(): int {
-	return (int) $GLOBALS['wpdb']->get_var( 'SELECT COALESCE(MIN(id), 1) FROM ' . table() ) - 1; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name only.
+	global $wpdb;
+	return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COALESCE(MIN(id), 1) FROM %i', table() ) ) - 1;
 }
 
 /**
@@ -143,7 +143,7 @@ function count_dropped( array $status, int $after ): array {
 
 /**
  * Whether numbering went back (restored backup): the last row read by the collector does not exist yet, or exists with another
- * date, its "checkpoint".
+ * date, its "checkpoint". An empty table proves nothing: the rows may have been deleted while the plugin was stopped.
  *
  * @param int $last       Highest number in the table.
  * @param int $after      Last number received by the collector.
@@ -151,10 +151,10 @@ function count_dropped( array $status, int $after ): array {
  */
 function numbering_went_back( int $last, int $after, int $checkpoint ): bool {
 	global $wpdb;
-	if ( $after > $last ) {
-		return true;
+	if ( ! $last || $after > $last ) {
+		return $last > 0;
 	}
-	$date = $checkpoint ? $wpdb->get_var( $wpdb->prepare( 'SELECT ts_ms FROM ' . table() . ' WHERE id = %d', $after ) ) : null; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name only.
+	$date = $checkpoint ? $wpdb->get_var( $wpdb->prepare( 'SELECT ts_ms FROM %i WHERE id = %d', table(), $after ) ) : null;
 	return null !== $date && (int) $date !== $checkpoint;
 }
 
@@ -166,7 +166,8 @@ function numbering_went_back( int $last, int $after, int $checkpoint ): bool {
  * @return array{after: int, checkpoint: int, status: array{stream: string, time: int, sent: int, counted: int, dropped: int}}|null
  */
 function starting_point( \WP_REST_Request $request ): ?array {
-	$last = $GLOBALS['wpdb']->get_var( 'SELECT COALESCE(MAX(id), 0) FROM ' . table() ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name only.
+	global $wpdb;
+	$last = $wpdb->get_var( $wpdb->prepare( 'SELECT COALESCE(MAX(id), 0) FROM %i', table() ) );
 	if ( null === $last ) {
 		return null;
 	}
@@ -224,8 +225,7 @@ function prepare_pull( array $status, int $after ): array {
  */
 function read_page( string $stream, int $after, int $checkpoint, int $limit ): ?array {
 	global $wpdb;
-	// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table() is the only part that is not a placeholder.
-	$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, ts_ms, data FROM ' . table() . ' WHERE id > %d ORDER BY id LIMIT %d', $after, $limit + 1 ) );
+	$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, ts_ms, data FROM %i WHERE id > %d ORDER BY id LIMIT %d', table(), $after, $limit + 1 ) );
 	if ( '' !== $wpdb->last_error ) {
 		return null; // A failed read must not pass for "nothing new".
 	}

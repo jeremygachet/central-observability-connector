@@ -23,15 +23,19 @@ const LOCK_WAIT_TIMEOUT = 1205; // MySQL error ER_LOCK_WAIT_TIMEOUT, for a table
 
 /**
  * File whose date marks the start of the pause. Never in the shared temporary directory, where another account could prepare
- * a file or a link. If the uploads folder is not writable, each page waits its second for as long as the lock lasts.
+ * a file or a link. Empty without a local uploads folder; then, as when the folder is not writable, each page waits its second
+ * for as long as the lock lasts.
  */
 function pause_file(): string {
-	return data_dir() . '/pause';
+	return '' === data_dir() ? '' : data_dir() . '/pause';
 }
 
 /** Stops every write for one minute. */
 function start_pause(): void {
 	Request_State::$paused = true;
+	if ( '' === data_dir() ) {
+		return;
+	}
 	if ( ! is_dir( data_dir() ) ) {
 		@mkdir( data_dir(), 0755, true );
 	}
@@ -75,7 +79,7 @@ function end_pause(): void {
 /** True if the last query failed on a lock. wpdb gives the error text only, which depends on the server language. */
 function last_query_hit_a_lock(): bool {
 	$connection = $GLOBALS['wpdb']->dbh;
-	return $connection instanceof \mysqli && LOCK_WAIT_TIMEOUT === mysqli_errno( $connection ); // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_errno -- wpdb only gives the text of the error, not its number.
+	return $connection instanceof \mysqli && LOCK_WAIT_TIMEOUT === mysqli_errno( $connection ); // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_errno -- wpdb only gives the text of the error; SHOW ERRORS gives nothing on servers where max_error_count is 0.
 }
 
 /** To be called right after a query: starts the pause if it failed on a lock. */

@@ -208,10 +208,10 @@ function unfold_lookups( string $text ): string {
 }
 
 /**
- * One value of $_SERVER as it was received, cut to a maximum length.
+ * The requested address or the browser name as received, cut to a maximum length.
  *
- * Not sanitised on purpose: sanitising would remove the very characters the patterns look for. Callers compare the value
- * with fixed patterns or lists, and never store or print it.
+ * Not sanitised on purpose: sanitising would remove the very characters the patterns look for. The value is only
+ * compared with the patterns of this file, never stored or printed.
  *
  * @param string $name  Key of $_SERVER.
  * @param int    $bytes Maximum length.

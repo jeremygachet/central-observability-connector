@@ -97,7 +97,8 @@ function describe_fatal_error( ?array $error ): ?array {
 	);
 	// PHP writes "Uncaught", then the exception as text. That usually starts with the class, but a class that redefines
 	// __toString() can put its message there: only the name of an exception class already loaded is kept.
-	if ( E_ERROR === $error['type'] && preg_match( '/^Uncaught ([A-Za-z_][\w\\\\]{0,99})(?=[:@\s])/', $error['message'], $m )
+	// An exception thrown while handling another one comes last, after "Next", but the file and line are its own: no class then.
+	if ( E_ERROR === $error['type'] && ! str_contains( $error['message'], "\n\nNext " ) && preg_match( '/^Uncaught ([A-Za-z_][\w\\\\]{0,99})(?=[:@\s])/', $error['message'], $m )
 		&& class_exists( $m[1], false ) && is_subclass_of( $m[1], \Throwable::class ) ) {
 		$fields['fatal_class'] = ( new \ReflectionClass( $m[1] ) )->getName();
 	}
@@ -117,9 +118,9 @@ function relative_code_file( string $file ): string {
 	foreach ( array( WP_CONTENT_DIR, ABSPATH ) as $root ) {
 		$root = trailingslashit( wp_normalize_path( $root ) );
 		if ( str_starts_with( $file, $root ) ) {
-			// Outside the code (cache, uploads), a file name may come from a visitor.
+			// Outside the code (cache, uploads), a file name may come from a visitor. Some plugins keep such folders inside their own.
 			if ( preg_match( '#^((?:plugins|themes|mu-plugins|wp-includes|wp-admin)/[\w./-]{1,180}\.php|[\w-]{1,60}\.php)#', substr( $file, strlen( $root ) ), $m )
-				&& ! str_contains( $m[1], '..' ) ) {
+				&& ! str_contains( $m[1], '..' ) && ! preg_match( '#/(?:cache|tmp|uploads)/#', $m[1] ) ) {
 				return $m[1];
 			}
 			return 'other';
@@ -143,9 +144,18 @@ function event_header( string $name, int $ts_ms ): array {
 	);
 }
 
+/**
+ * One value of $_SERVER as plain text. The requested address and the browser name have their own reader, raw_server_value().
+ *
+ * @param string $name Key of $_SERVER.
+ */
+function server_value( string $name ): string {
+	return isset( $_SERVER[ $name ] ) && is_string( $_SERVER[ $name ] ) ? sanitize_text_field( wp_unslash( $_SERVER[ $name ] ) ) : '';
+}
+
 /** Request method, or a fixed word for one that is missing or unusual. */
 function request_method(): string {
-	$method = raw_server_value( 'REQUEST_METHOD', 10 );
+	$method = server_value( 'REQUEST_METHOD' );
 	if ( '' === $method ) {
 		return 'CLI';
 	}
@@ -154,8 +164,8 @@ function request_method(): string {
 
 /** Milliseconds since PHP received the request. */
 function elapsed_ms(): float {
-	$start = isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? (float) $_SERVER['REQUEST_TIME_FLOAT'] : microtime( true );
-	return round( max( 0, microtime( true ) - $start ) * 1000, 1 );
+	$start = filter_var( wp_unslash( $_SERVER['REQUEST_TIME_FLOAT'] ?? '' ), FILTER_VALIDATE_FLOAT );
+	return false === $start ? 0.0 : round( max( 0, microtime( true ) - $start ) * 1000, 1 );
 }
 
 /**
@@ -190,7 +200,7 @@ function measurements( ?array $fatal ): array {
 function build_events( ?array $fatal, int $ts_ms ): array {
 	$measurements = measurements( $fatal );
 	$threat       = '0' === (string) get_option( 'centobs_detect_threats', '1' ) ? null : detect_threat();
-	$reputation   = ip_reputation( raw_server_value( 'REMOTE_ADDR', 60 ) );
+	$reputation   = ip_reputation( (string) filter_var( server_value( 'REMOTE_ADDR' ), FILTER_VALIDATE_IP ) );
 	$reputation   = null === $reputation ? array() : array( 'ip_reputation' => $reputation );
 	$events       = array( event_header( 'request', $ts_ms ) + $measurements + ( null === $threat ? array() : array( 'threat' => $threat ) ) + $reputation );
 	if ( Request_State::$failed_logins ) {

@@ -9,9 +9,7 @@ namespace CentralObservabilityConnector;
 
 defined( 'ABSPATH' ) || exit;
 
-// phpcs:disable WordPress.DB.DirectDatabaseQuery -- the plugin's own table, which a cache would make wrong.
-// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- only the table name, built from $wpdb->prefix.
-// phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter -- same reason.
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own table, which a cache would make wrong.
 
 const HIGHEST_MAX_ROWS = 200000; // Beyond, counting the rows would slow down some visits.
 
@@ -26,33 +24,33 @@ function now_ms(): int {
 }
 
 /**
- * Whether a table exists. Not blocked by a lock.
+ * Whether a table exists. Not blocked by a lock. Some servers keep table names in lower case, whatever the case of the prefix.
  *
  * @param string $table Table name.
  */
 function table_exists( string $table ): bool {
 	global $wpdb;
-	return $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+	return 0 === strcasecmp( $table, (string) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) );
 }
 
 /** Whether the table has all its columns. */
 function table_is_sound(): bool {
 	global $wpdb;
 	$suppressed = $wpdb->suppress_errors( true );
-	$table      = table();
-	$result     = $wpdb->query( "SELECT id, ts_ms, data, failed_logins FROM $table LIMIT 0" );
+	$result     = $wpdb->query( $wpdb->prepare( 'SELECT id, ts_ms, data, failed_logins FROM %i LIMIT 0', table() ) );
 	$wpdb->suppress_errors( $suppressed );
 	return false !== $result;
 }
 
-/** Folder of the plugin, inside uploads: the IP list file and the pause marker. */
+/**
+ * Folder of the plugin, inside uploads: the IP list file and the pause marker. Empty if another plugin moved uploads to remote
+ * storage, which every page would then have to read: the site does without the list and the pause.
+ */
 function data_dir(): string {
 	static $folder = null;
 	if ( null === $folder ) {
 		$uploads = (string) wp_get_upload_dir()['basedir'];
-		// Some plugins move uploads to remote storage, which every page would then have to read.
-		$uploads = wp_is_stream( $uploads ) ? WP_CONTENT_DIR . '/uploads' : $uploads;
-		$folder  = $uploads . '/central-observability-connector';
+		$folder  = wp_is_stream( $uploads ) ? '' : $uploads . '/central-observability-connector';
 	}
 	return $folder;
 }
@@ -76,17 +74,25 @@ function create_table(): void {
 /** Deletes every row and gives the numbering a new name, as it may restart from zero. To be called inside with_short_waits(). */
 function empty_buffer(): bool {
 	global $wpdb;
-	$table = table();
-	if ( ! table_exists( $table ) ) {
+	if ( ! table_exists( table() ) ) {
 		return true;
 	}
-	if ( false === $wpdb->query( "TRUNCATE TABLE $table" ) ) {
-		// TRUNCATE needs the DROP privilege, which some hosts do not grant.
-		if ( last_query_hit_a_lock() || false === $wpdb->query( "DELETE FROM $table" ) ) {
+	$last = 0;
+	if ( false === $wpdb->query( $wpdb->prepare( 'TRUNCATE TABLE %i', table() ) ) ) {
+		// TRUNCATE needs the DROP privilege, which some hosts do not grant. After DELETE, numbering does not restart.
+		if ( last_query_hit_a_lock() ) {
+			return false;
+		}
+		$last = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', table() ) );
+		if ( false === $wpdb->query( $wpdb->prepare( 'DELETE FROM %i', table() ) ) ) {
 			return false;
 		}
 	}
-	new_stream();
+	$stream = new_stream();
+	if ( $last && '' !== $stream ) {
+		// Otherwise the numbers already used would be taken for lost events.
+		update_option( 'centobs_last_pull', array( 'counted' => $last ) + pull_status( $stream ), false );
+	}
 	return true;
 }
 
@@ -105,7 +111,7 @@ function empty_tables_without_guard( int $before_ms ): bool {
 	foreach ( array_unique( array( $wpdb->prefix, $wpdb->base_prefix ) ) as $prefix ) {
 		$table = $prefix . 'centobs_events';
 		if ( table_exists( $table ) ) {
-			$done = false !== $wpdb->query( $wpdb->prepare( "DELETE FROM $table WHERE ts_ms < %d", $before_ms ) ) && $done;
+			$done = false !== $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE ts_ms < %d', $table, $before_ms ) ) && $done;
 		}
 	}
 	$wpdb->query( 'SET SESSION lock_wait_timeout = DEFAULT, SESSION innodb_lock_wait_timeout = DEFAULT' );
@@ -141,10 +147,9 @@ function insert_events( array $events, int $ts_ms, int $failed_logins = 0 ): int
 		}
 		array_push( $values, $ts_ms, $json, $values ? 0 : min( 65535, $failed_logins ) );
 	}
-	$table = table();
-	$rows  = implode( ', ', array_fill( 0, count( $events ), '(%d, %s, %d)' ) );
-	// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders -- $rows only holds placeholders, one group per event.
-	if ( ! $wpdb->query( $wpdb->prepare( "INSERT INTO $table (ts_ms, data, failed_logins) VALUES $rows", $values ) ) ) {
+	$rows = implode( ', ', array_fill( 0, count( $events ), '(%d, %s, %d)' ) );
+	// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- $rows only holds placeholders, one group per event.
+	if ( ! $wpdb->query( $wpdb->prepare( "INSERT INTO %i (ts_ms, data, failed_logins) VALUES $rows", array( table(), ...$values ) ) ) ) {
 		pause_if_locked();
 		return 0;
 	}
@@ -191,12 +196,11 @@ function clean_up_while_stopped(): void {
  */
 function newest_row_in_excess( int $first, int $last ): int {
 	global $wpdb;
-	$table = table();
 	if ( $last - $first < max_rows() ) {
 		return 0;
 	}
-	$excess = (int) $wpdb->get_var( "SELECT COUNT(*) FROM $table" ) - max_rows();
-	return $excess > 0 ? (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM $table ORDER BY id LIMIT 1 OFFSET %d", $excess - 1 ) ) : 0;
+	$excess = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', table() ) ) - max_rows();
+	return $excess > 0 ? (int) $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM %i ORDER BY id LIMIT 1 OFFSET %d', table(), $excess - 1 ) ) : 0;
 }
 
 /**
@@ -208,7 +212,7 @@ function newest_row_in_excess( int $first, int $last ): int {
 function clean_up( int $batches ): void {
 	global $wpdb;
 	$table = table();
-	$range = $wpdb->get_row( "SELECT MIN(id) AS low, MAX(id) AS high FROM $table" );
+	$range = $wpdb->get_row( $wpdb->prepare( 'SELECT MIN(id) AS low, MAX(id) AS high FROM %i', $table ) );
 	if ( ! $range || null === $range->high ) { // Empty, missing or locked.
 		pause_if_locked();
 		return;
@@ -218,8 +222,8 @@ function clean_up( int $batches ): void {
 	$old     = oldest_kept_ms();
 	$future  = now_ms() + HOUR_IN_SECONDS * 1000; // Written while the clock was ahead: these rows would never get old.
 	$queries = array(
-		$wpdb->prepare( "DELETE FROM $table WHERE (ts_ms < %d OR ts_ms > %d) AND id < %d LIMIT 1000", $old, $future, $last ),
-		$wpdb->prepare( "DELETE FROM $table WHERE id <= %d AND id < %d LIMIT 1000", $excess, $last ),
+		$wpdb->prepare( 'DELETE FROM %i WHERE (ts_ms < %d OR ts_ms > %d) AND id < %d LIMIT 1000', $table, $old, $future, $last ),
+		$wpdb->prepare( 'DELETE FROM %i WHERE id <= %d AND id < %d LIMIT 1000', $table, $excess, $last ),
 	);
 	for ( $i = 0; $i < $batches; $i++ ) {
 		$deleted = 0;

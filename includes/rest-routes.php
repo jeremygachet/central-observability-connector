@@ -194,8 +194,12 @@ function simplify_rest_pattern( string $route ): string {
 		}
 	}
 	// Some plugins put a secret in the path itself: any part that looks like one is redacted.
+	// A parameter can touch it: "/hook/9f8e…{id}".
 	$parts = array_map(
-		fn( $part ) => preg_match( '/^(?=.*\d)(?=.*[a-z])[\w.-]{16,}$/i', $part ) || ( strlen( $part ) > 40 && '{' !== $part[0] ) ? '{redacted}' : $part,
+		function ( $part ) {
+			$literal = (string) preg_replace( '/\{\w*\}/', '', $part );
+			return preg_match( '/^(?=.*\d)(?=.*[a-z])[\w.-]{16,}$/i', $literal ) || strlen( $literal ) > 40 ? '{redacted}' : $part;
+		},
 		explode( '/', $output )
 	);
 	return substr( implode( '/', $parts ), 0, 150 );
