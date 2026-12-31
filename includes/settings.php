@@ -29,9 +29,9 @@ function add_settings_link( array $links ): array {
 
 /** Text offered in Settings > Privacy > Policy Guide. */
 function suggest_privacy_text(): void {
-	$text = '<p class="privacy-policy-tutorial">' . esc_html__( 'Central Observability Connector stores technical measurements in your database: date, kind of page, duration, status code, PHP errors, category of a recognised attack. It stores no IP address, page address, browser name, user name or cookie. The optional lists of malicious addresses are downloaded by your server; visitors\' addresses are not sent to anyone.', 'central-observability-connector' ) . '</p>'
+	$text = '<p class="privacy-policy-tutorial">' . esc_html__( 'Central Observability Connector stores technical measurements in your database: date, kind of page, duration, status code, PHP errors with their file, category of a recognised attack, number of failed logins, versions, name of your theme and, if you turn on the list of malicious addresses, whether the address of the visitor is on it ("malicious" or "suspicious"). It stores no IP address, page address, browser name, user name or cookie. That list is downloaded by your server; visitors\' addresses are not sent to anyone.', 'central-observability-connector' ) . '</p>'
 		. '<strong class="privacy-policy-tutorial">' . esc_html__( 'Suggested text:', 'central-observability-connector' ) . '</strong> '
-		. esc_html__( 'To keep this site working and secure, we record technical measurements about each request: its date, the kind of page, how long it took and whether it failed. Your IP address and the address you request may be compared, in memory only, with descriptions of known attacks and lists of malicious addresses. They are not stored with these measurements. The measurements are deleted from this site after about three days and may be copied to our monitoring system.', 'central-observability-connector' );
+		. esc_html__( 'To keep this site working and secure, we record technical measurements about each request: its date, the kind of page, how long it took, whether it failed and whether a login failed. Your IP address and the address you request may be compared, in memory only, with descriptions of known attacks and a list of malicious addresses. They are not stored: only the category of the attack, or the word "malicious" or "suspicious", is. The measurements are deleted from this site after about three days and may be copied to our monitoring system.', 'central-observability-connector' );
 	wp_add_privacy_policy_content( 'Central Observability Connector', wp_kses_post( wpautop( $text, false ) ) );
 }
 
@@ -69,7 +69,7 @@ function save_options(): void {
 	require_administrator();
 	check_admin_referer( 'centobs_save_options' );
 	update_option( 'centobs_detect_threats', isset( $_POST['detect_threats'] ) ? '1' : '0', true );
-	set_ip_lists_enabled( isset( $_POST['ip_lists'] ) );
+	set_ip_list_enabled( isset( $_POST['ip_list'] ) );
 	return_to_settings( 'options' );
 }
 
@@ -86,7 +86,8 @@ function count_rows(): ?int {
 	if ( is_paused() ) {
 		return null;
 	}
-	$count = $GLOBALS['wpdb']->get_var( 'SELECT COUNT(*) FROM ' . table() ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- table name only.
+	global $wpdb;
+	$count = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- the plugin's own table, counted live.
 	pause_if_locked();
 	return null === $count ? null : (int) $count;
 }
@@ -101,31 +102,28 @@ function format_time( int $time ): string {
 }
 
 /**
- * Sentence for a refused list, such as "ipsum: too_short".
+ * Reason of a refused list, as text.
  *
- * @param string $result Result of update_ip_lists().
+ * @param string $result Result of update_ip_list().
  */
-function ip_lists_error_text( string $result ): string {
-	$parts   = explode( ': ', $result, 2 );
+function ip_list_error_text( string $result ): string {
 	$reasons = array(
 		'download_failed'     => __( 'download failed', 'central-observability-connector' ),
 		'too_large'           => __( 'list too large', 'central-observability-connector' ),
 		'too_short'           => __( 'list unusually short', 'central-observability-connector' ),
 		'unexpected_content'  => __( 'unexpected content', 'central-observability-connector' ),
-		'incomplete'          => __( 'incomplete list', 'central-observability-connector' ),
 		'folder_not_writable' => __( 'the uploads folder is not writable', 'central-observability-connector' ),
 	);
-	$reason  = $reasons[ $parts[1] ?? $parts[0] ] ?? __( 'unexpected error', 'central-observability-connector' );
-	return isset( $parts[1] ) ? $parts[0] . ': ' . $reason : $reason;
+	return $reasons[ $result ] ?? __( 'unexpected error', 'central-observability-connector' );
 }
 
 /**
- * Status of the IP lists, as a sentence.
+ * Status of the IP list, as a sentence.
  *
- * @param array<string, mixed> $status Option centobs_ip_lists.
+ * @param array<string, mixed> $status Option centobs_ip_list.
  */
-function ip_lists_status_text( array $status ): string {
-	if ( ! ip_lists_enabled() ) {
+function ip_list_status_text( array $status ): string {
+	if ( ! ip_list_enabled() ) {
 		return __( 'Off', 'central-observability-connector' );
 	}
 	$text = empty( $status['updated'] )
@@ -133,8 +131,8 @@ function ip_lists_status_text( array $status ): string {
 		/* translators: %s: date and time. */
 		: sprintf( __( 'Updated on %s.', 'central-observability-connector' ), format_time( (int) $status['updated'] ) );
 	if ( 'ok' !== ( $status['result'] ?? 'ok' ) ) {
-		/* translators: %s: reason, for example "ipsum: download failed". */
-		$text .= ' ' . sprintf( __( 'The last attempt was refused (%s).', 'central-observability-connector' ), ip_lists_error_text( (string) $status['result'] ) );
+		/* translators: %s: reason, for example "download failed". */
+		$text .= ' ' . sprintf( __( 'The last attempt was refused (%s).', 'central-observability-connector' ), ip_list_error_text( (string) $status['result'] ) );
 	}
 	return $text;
 }
@@ -177,7 +175,7 @@ function show_status(): void {
 			/* translators: 1: number of days, 2: number of rows. */
 			sprintf( __( 'At the first cleanup after %1$d days, or beyond %2$s rows', 'central-observability-connector' ), RETENTION_DAYS, number_format_i18n( max_rows() ) ),
 		),
-		array( __( 'Lists of malicious addresses', 'central-observability-connector' ), ip_lists_status_text( (array) get_option( 'centobs_ip_lists', array() ) ) ),
+		array( __( 'List of malicious addresses', 'central-observability-connector' ), ip_list_status_text( (array) get_option( 'centobs_ip_list', array() ) ) ),
 		array( __( 'Page cache', 'central-observability-connector' ), $cache_text ),
 	);
 	echo '<table class="widefat striped"><tbody>';
@@ -199,26 +197,16 @@ function open_form( string $action ): void {
 
 /** Form "Options". */
 function show_options_form(): void {
-	$status = (array) get_option( 'centobs_ip_lists', array() );
 	open_form( 'centobs_save_options' );
 	?>
 	<p><label><input type="checkbox" name="detect_threats" value="1" <?php checked( '0' !== (string) get_option( 'centobs_detect_threats', '1' ) ); ?>>
 		<?php esc_html_e( 'Recognise known attacks in the requested address', 'central-observability-connector' ); ?></label><br>
 		<span class="description"><?php esc_html_e( 'Everything happens on this site. Only the name of the category is stored, never the address. Nothing is blocked.', 'central-observability-connector' ); ?></span></p>
-	<p><label><input type="checkbox" name="ip_lists" value="1" <?php checked( ip_lists_enabled() ); ?>>
-		<?php esc_html_e( 'Compare visitors\' IP addresses with public lists of malicious addresses', 'central-observability-connector' ); ?></label><br>
+	<p><label><input type="checkbox" name="ip_list" value="1" <?php checked( ip_list_enabled() ); ?>>
+		<?php esc_html_e( 'Compare visitors\' IP addresses with a public list of malicious addresses', 'central-observability-connector' ); ?></label><br>
 		<?php // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- a sentence that names the service; nothing is loaded from it here. ?>
-		<span class="description"><?php esc_html_e( 'Once a day, your server downloads these lists from GitHub (raw.githubusercontent.com) and Spamhaus (www.spamhaus.org). Both see the IP address of your server, the time and the name "central-observability-connector". They receive neither your site address nor your visitors\' addresses: the comparison happens here, and the address is then forgotten. By ticking the box, you accept the terms of these lists. Unticking it deletes them.', 'central-observability-connector' ); ?></span></p>
-	<p class="description"><a href="https://github.com/stamparm/ipsum">IPsum</a> ·
-		<a href="https://www.spamhaus.org/drop/">Spamhaus DROP</a>
-		(<a href="https://www.spamhaus.org/blocklists/drop-fair-use-policy/"><?php esc_html_e( 'terms', 'central-observability-connector' ); ?></a>)
-		<?php
-		if ( ! empty( $status['copyright'] ) ) {
-			/* translators: 1: copyright notice of the list, 2: date. */
-			echo esc_html( sprintf( __( '%1$s, list of %2$s', 'central-observability-connector' ), $status['copyright'], (string) wp_date( get_option( 'date_format' ), (int) $status['drop_date'] ) ) );
-		}
-		?>
-	</p>
+		<span class="description"><?php esc_html_e( 'Once a day, your server downloads the IPsum list from GitHub (raw.githubusercontent.com). GitHub sees the IP address of your server, the time and the name "central-observability-connector". It receives neither your site address nor your visitors\' addresses: the comparison happens here, and the address is then forgotten. Unticking the box deletes the list.', 'central-observability-connector' ); ?></span></p>
+	<p class="description"><a href="https://github.com/stamparm/ipsum">IPsum</a></p>
 	<?php
 	submit_button( __( 'Save options', 'central-observability-connector' ) );
 	echo '</form>';

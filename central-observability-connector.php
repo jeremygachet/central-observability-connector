@@ -40,7 +40,7 @@ require __DIR__ . '/includes/lock.php';
 require __DIR__ . '/includes/storage.php';
 require __DIR__ . '/includes/threats.php';
 require __DIR__ . '/includes/ip-lookup.php';
-require __DIR__ . '/includes/ip-lists.php';
+require __DIR__ . '/includes/ip-list.php';
 require __DIR__ . '/includes/rest-routes.php';
 require __DIR__ . '/includes/request.php';
 require __DIR__ . '/includes/site-state.php';
@@ -58,7 +58,7 @@ if ( null !== incompatibility() ) {
 }
 
 add_action( 'init', __NAMESPACE__ . '\\check_schema', 0, 0 );
-add_action( 'centobs_update_ip_lists', __NAMESPACE__ . '\\run_ip_lists_task', 10, 0 );
+add_action( 'centobs_update_ip_list', __NAMESPACE__ . '\\run_ip_list_task', 10, 0 );
 add_action( 'centobs_cleanup', __NAMESPACE__ . '\\run_cleanup_task', 10, 0 );
 
 // WordPress registers its own shutdown function first, so this one runs after the "shutdown" action.

@@ -9,8 +9,7 @@ namespace CentralObservabilityConnector;
 
 defined( 'ABSPATH' ) || exit;
 
-// phpcs:disable WordPress.DB.DirectDatabaseQuery -- the plugin's own table, which a cache would make wrong.
-// phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter -- only the table name, built from $wpdb->prefix.
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own table, which a cache would make wrong.
 
 /**
  * Records the state of the site if the last one is more than an hour old. To be called inside with_short_waits().
@@ -83,16 +82,15 @@ function site_counters( int $previous, int $now, int $dropped ): array {
 	$since    = max( $previous, $now - RETENTION_DAYS * DAY_IN_SECONDS );
 	$counters = array(
 		'failed_logins'  => (int) $wpdb->get_var(
-			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table() is the only part that is not a placeholder.
-			$wpdb->prepare( 'SELECT SUM(failed_logins) FROM ' . table() . ' WHERE ts_ms >= %d AND ts_ms < %d', $since * 1000, $now * 1000 )
+			$wpdb->prepare( 'SELECT SUM(failed_logins) FROM %i WHERE ts_ms >= %d AND ts_ms < %d', table(), $since * 1000, $now * 1000 )
 		),
 		'period_s'       => $previous ? $now - $since : 0,
 		'cron_late'      => count_late_tasks( $now ),
 		'page_cache'     => detect_page_cache(),
-		'buffer_rows'    => (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . table() ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name only.
+		'buffer_rows'    => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', table() ) ),
 		'buffer_dropped' => $dropped,
 	);
-	$updated  = (int) ( get_option( 'centobs_ip_lists' )['updated'] ?? 0 );
+	$updated  = (int) ( get_option( 'centobs_ip_list' )['updated'] ?? 0 );
 	return $counters + ( $updated ? array( 'ip_list_age_h' => max( 0, intdiv( $now - $updated, HOUR_IN_SECONDS ) ) ) : array() );
 }
 

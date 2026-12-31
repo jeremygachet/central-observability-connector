@@ -91,7 +91,7 @@ function activate(): void {
 			array( 'back_link' => true )
 		);
 	}
-	install_schema();
+	with_short_waits( __NAMESPACE__ . '\\install_schema' ); // If it fails, check_schema() tries again at the next request.
 }
 
 /**
@@ -100,7 +100,7 @@ function activate(): void {
  */
 function deactivate(): void {
 	Request_State::$stopped = true;
-	wp_clear_scheduled_hook( 'centobs_update_ip_lists' );
+	wp_clear_scheduled_hook( 'centobs_update_ip_list' );
 	wp_clear_scheduled_hook( 'centobs_cleanup' );
 	if ( null !== incompatibility() ) {
 		$emptied = empty_tables_without_guard( PHP_INT_MAX );
@@ -118,7 +118,8 @@ function deactivate(): void {
 
 /**
  * The plugin is not loaded any more on the next page, so the warning replaces the redirect that ends the deactivation.
- * Deactivation itself is complete by then. A deactivation through the REST API has no redirect, hence no warning.
+ * WordPress has saved the deactivation by then, unless the redirect comes from another plugin that is being deactivated
+ * with this one: that one is left alone. A deactivation through the REST API has no redirect, hence no warning.
  */
 function warn_about_remaining_rows(): void {
 	$text = __( 'Central Observability Connector is deactivated, but its table is locked, probably by a backup, and could not be emptied. Its measurements stay in the database until you activate the plugin again, or delete it.', 'central-observability-connector' );
@@ -126,10 +127,12 @@ function warn_about_remaining_rows(): void {
 		\WP_CLI::warning( $text );
 		return;
 	}
-	// @phpstan-ignore phpstanWP.hookCallback.filterReturnMissing (wp_die() ends the request)
 	add_filter(
 		'wp_redirect',
-		function () use ( $text ) {
+		function ( $location ) use ( $text ) {
+			if ( in_array( plugin_basename( dirname( __DIR__ ) . '/central-observability-connector.php' ), (array) get_option( 'active_plugins' ), true ) ) {
+				return $location;
+			}
 			wp_die(
 				esc_html( $text ),
 				esc_html__( 'Measurements not deleted', 'central-observability-connector' ),
@@ -161,7 +164,7 @@ function install_schema(): bool {
 	}
 	// Autoloaded: reading them at the end of a page costs no query.
 	add_option( 'centobs_detect_threats', '1', '', true );
-	add_option( 'centobs_ip_lists_enabled', '0', '', true );
+	add_option( 'centobs_ip_list_enabled', '0', '', true );
 	schedule_tasks();
 	update_option( 'centobs_schema', (string) DB_SCHEMA, true );
 	return true;
@@ -187,7 +190,7 @@ function schedule_tasks(): void {
 	if ( ! wp_next_scheduled( 'centobs_cleanup' ) ) {
 		wp_schedule_event( time() + random_int( HOUR_IN_SECONDS, DAY_IN_SECONDS ), 'daily', 'centobs_cleanup' );
 	}
-	if ( ip_lists_enabled() ) {
-		schedule_ip_lists();
+	if ( ip_list_enabled() ) {
+		schedule_ip_list();
 	}
 }
