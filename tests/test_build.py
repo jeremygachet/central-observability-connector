@@ -1,0 +1,53 @@
+"""The zip holds the plugin and nothing else, and depends only on the code: not on the umask, not on the date."""
+import hashlib
+import os
+import pathlib
+import subprocess
+import unittest
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SLUG = "central-observability-connector"
+ZIP = ROOT / f"dist/{SLUG}.zip"
+
+
+class Build(unittest.TestCase):
+    def build(self, umask=0o022):
+        subprocess.run([str(ROOT / "bin/build.sh")], check=True, capture_output=True, preexec_fn=lambda: os.umask(umask))
+        return hashlib.sha256(ZIP.read_bytes()).hexdigest()
+
+    def test_same_zip_whatever_the_permissions(self):
+        file = ROOT / "uninstall.php"
+        mode = file.stat().st_mode
+        expected = self.build()
+        for umask in (0o002, 0o027, 0o077):
+            self.assertEqual(self.build(umask), expected)
+        try:
+            file.chmod(0o600)
+            self.assertEqual(self.build(), expected)
+        finally:
+            file.chmod(mode)
+        with zipfile.ZipFile(ZIP) as z:
+            self.assertEqual({i.external_attr >> 16 & 0o777 for i in z.infolist()}, {0o755, 0o644})
+        self.assertIn(expected, (ROOT / f"dist/{SLUG}.zip.sha256").read_text())
+
+    def test_exact_content(self):
+        self.build()
+        with zipfile.ZipFile(ZIP) as z:
+            found = {n.removeprefix(SLUG + "/") for n in z.namelist() if not n.endswith("/")}
+        includes = {f"includes/{f.name}" for f in (ROOT / "includes").glob("*.php")}
+        languages = {f"languages/{SLUG}{end}" for end in (".pot", "-fr_FR.po", "-fr_FR.mo")}
+        self.assertEqual(found, {f"{SLUG}.php", "uninstall.php", "readme.txt", "LICENSE"} | includes | languages)
+
+    def test_versions_agree(self):
+        main, readme = (ROOT / f"{SLUG}.php").read_text(), (ROOT / "readme.txt").read_text()
+        version = main.split("const VERSION")[1].split("'")[1]
+        for text in (f"* Version:           {version}\n", "* Requires at least: 6.5\n", "* Requires PHP:      8.1\n"):
+            self.assertIn(text, main)
+        for text in (f"Stable tag: {version}\n", "Requires at least: 6.5\n", "Requires PHP: 8.1\n", f"= {version} =\n"):
+            self.assertIn(text, readme)
+        self.assertIn(f"## {version}", (ROOT / "CHANGELOG.md").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

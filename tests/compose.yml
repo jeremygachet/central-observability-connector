@@ -1,0 +1,51 @@
+# Disposable WordPress. Started and removed by tests/run.sh.
+name: centobs-tests
+services:
+  db:
+    image: ${DB_IMAGE:-mariadb:lts}
+    environment: # The MariaDB image also understands these names.
+      MYSQL_DATABASE: wp
+      MYSQL_USER: wp
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_RANDOM_ROOT_PASSWORD: "1"
+    volumes: [db:/var/lib/mysql]
+    mem_limit: 768m
+    cpus: 1
+    cpuset: "${CPU:-0}"
+    healthcheck: # Over TCP, which stays closed until the database is ready.
+      test: [CMD-SHELL, 'MYSQL_PWD="$$MYSQL_PASSWORD" $$(command -v mariadb || command -v mysql) -h127.0.0.1 -u"$$MYSQL_USER" -e "SELECT 1" "$$MYSQL_DATABASE"']
+      interval: 2s
+      timeout: 5s
+      retries: 90
+  web:
+    image: wordpress:${WP_IMAGE:-7.2-php8.3-apache}
+    depends_on: { db: { condition: service_healthy } }
+    ports: ["127.0.0.1:${PORT:-18087}:80"]
+    environment: &wp
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_NAME: wp
+      WORDPRESS_DB_USER: wp
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}
+    volumes: [site:/var/www/html]
+    mem_limit: 512m
+    cpus: 1
+    cpuset: "${CPU:-0}"
+  cli:
+    image: wordpress:cli-2-php8.3
+    user: "33:33"
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      <<: *wp
+      HOME: /tmp
+    entrypoint: [sleep, infinity]
+    init: true
+    volumes:
+      - site:/var/www/html
+      - ../dist:/dist:ro
+      - ./neighbour-plugin:/neighbour-plugin:ro
+    mem_limit: 512m
+    cpus: 1
+    cpuset: "${CPU:-0}"
+volumes:
+  db:
+  site:
