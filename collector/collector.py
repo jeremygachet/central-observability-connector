@@ -35,7 +35,7 @@ import urllib.request
 
 NAME = "central-observability-connector"
 ROUTE = f"/{NAME}/v1/events"
-# The second address is for sites that use plain permalinks.
+# The second address is for sites that use plain permalinks. Such a site answers the first one with a 404, a redirect or its home page.
 PATHS = (f"/wp-json{ROUTE}?", f"/?rest_route={ROUTE}&")
 TOKEN_FORMAT = r"centobs_[A-Za-z0-9_-]{43}"
 PAGE_SECONDS = 120  # For one whole page, connection and headers included.
@@ -50,6 +50,8 @@ MAX_FOREIGN_LINES = 1000
 MAX_OUTPUT_BYTES = 50_000_000
 MAX_DELAY = 900
 START_OF_EVENT = b'{"event_id":'
+NOT_FOUND = "the site answered 404: token not recognised, plugin missing, or a site that does not know it is in HTTPS (see the README)"
+NOT_THE_PLUGIN = "the answer is not from the plugin (waiting page, cache, or text written too early by another plugin?)"
 
 
 def pattern(expression):
@@ -181,6 +183,8 @@ def max_body_bytes(limit):
 def download(url, headers, max_bytes):
     request = urllib.request.Request(url, headers=headers)
     with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as r:
+        if "X-Centobs-Stream" not in r.headers:
+            return None  # Not our plugin: no need to read the rest.
         announced = r.headers.get("Content-Length", "")
         announced = int(announced) if re.fullmatch(r"[0-9]{1,15}", announced) else None
         body = b"" if announced is not None and announced > max_bytes else r.read(max_bytes + 1)
@@ -192,29 +196,33 @@ def download(url, headers, max_bytes):
 
 
 def ask(a, token, state, seconds):
-    """Returns (body, headers) of the next page. After a 404, tries the other form of address once."""
+    """Returns (body, headers) of the next page. If the plugin is not behind one address, tries the other one."""
     q = urllib.parse.urlencode({"after": state["cursor"], "checkpoint": state["checkpoint"], "limit": a.limit, "stream": state["stream"]})
     headers = {"Accept": "application/x-ndjson", "User-Agent": NAME}
     headers.update({"Authorization": f"Bearer {token}"} if a.bearer else {"X-Centobs-Token": token})
+    refusals = []
     for path in tuple(a.paths):
         try:
             with time_limit(min(PAGE_SECONDS, seconds)):
                 answer = download(f"{a.url}{path}{q}", headers, max_body_bytes(a.limit))
-            a.paths.sort(key=lambda p: p != path)  # The right address first, next time.
-            return answer
+            if answer:
+                a.paths.sort(key=lambda p: p != path)  # The right address first, next time.
+                return answer
+            refusals.append(NOT_THE_PLUGIN)
         except Failure:
             raise
         except TooSlow:
             raise Failure("site too slow: no complete answer in time") from None
         except urllib.error.HTTPError as e:
             e.close()
-            if e.code != 404:
-                raise Failure(f"the site answered {e.code}") from None
+            refusals.append(NOT_FOUND if e.code == 404 else f"the site answered {e.code}")
+            if e.code != 404 and not 300 <= e.code < 400:
+                raise Failure(refusals[-1]) from None
         except (OSError, ValueError) as e:
             raise Failure(f"site unreachable ({type(e).__name__})") from None
         except Exception as e:  # http.client.IncompleteRead and the like.
             raise Failure(f"reading interrupted ({type(e).__name__})") from None
-    raise Failure("the site answered 404: token not recognised, plugin missing, or a site that does not know it is in HTTPS (see the README)")
+    raise Failure(NOT_FOUND if NOT_FOUND in refusals else refusals[0])
 
 
 def split_lines(body, limit):
@@ -238,7 +246,7 @@ def read_headers(h):
     checkpoint, count = h.get("X-Centobs-Checkpoint", ""), h.get("X-Centobs-Count", "")
     if not re.fullmatch(r"[0-9a-f]{16}", stream) or not re.fullmatch(r"[0-9]{1,20}", cursor) or int(cursor) > MAX_CURSOR \
             or not re.fullmatch(r"[0-9]{1,15}", checkpoint) or not re.fullmatch(r"[0-9]{1,9}", count):
-        raise Failure("the answer is not from the plugin (waiting page, cache, or text written too early by another plugin?)")
+        raise Failure(NOT_THE_PLUGIN)
     return stream, int(cursor), int(checkpoint), int(count), h.get("X-Centobs-More") == "1"
 
 
@@ -303,7 +311,7 @@ def read_state(path):
     return new
 
 
-def recover_output(output, state):
+def recover_output(output, state, site):
     """After a stop between output and state: moves the cursor forward according to the end of the file."""
     if not output.exists():
         state["output_size"] = 0
@@ -319,6 +327,8 @@ def recover_output(output, state):
             position += len(line)
             try:
                 e = json.loads(line)
+                if e["site"] != site:
+                    continue  # Left by a collector of another site: its numbers mean nothing here.
                 stream, n = e["event_id"].split("-")
                 moment = datetime.datetime.fromisoformat(e["@timestamp"])
                 state.update(stream=stream, cursor=int(n), checkpoint=round(moment.timestamp() * 1000))
@@ -480,16 +490,22 @@ def main(arguments=None):
     return 1
 
 
-def collect(a):
-    with open(a.state.with_name(a.state.name + ".lock"), "w", opener=private) as lock:
+@contextlib.contextmanager
+def only_user(path, kind):
+    """Two collectors on the same file would mix their cursors, or their lines."""
+    with open(path.with_name(path.name + ".lock"), "w", opener=private) as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            say("another collector already uses this state file")
-            return 1
+            raise Failure(f"another collector already uses this {kind} file") from None
+        yield
+
+
+def collect(a):
+    with only_user(a.state, "state"), only_user(a.output, "output") if a.output else contextlib.nullcontext():
         state = read_state(a.state)
         if a.output:
-            recover_output(a.output, state)
+            recover_output(a.output, state, a.site)
         failures = 0
         while True:
             try:
