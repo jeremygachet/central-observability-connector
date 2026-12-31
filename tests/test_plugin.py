@@ -19,7 +19,8 @@ SETTINGS = f"/wp-admin/options-general.php?page={SLUG}"
 UPLOADS = f"wp-content/uploads/{SLUG}"
 DAY = 86400
 BASE_FIELDS = {"schema_version", "@timestamp", "event_name", "method", "route", "status", "duration_ms", "db_queries", "memory_peak_mb", "fatal"}
-OTHER_FIELDS = {"fatal_type", "fatal_class", "fatal_file", "fatal_line", "threat", "ip_reputation", "attempts"}
+OTHER_FIELDS = {"fatal_type", "fatal_class", "fatal_file", "fatal_line", "threat", "ip_reputation", "attempts",
+                "fatal_stack", "cron_hook", "cron_errors", "mail_failures"}
 OUR_OPTIONS = "SELECT option_name, option_value FROM wp_options WHERE option_name LIKE '%centobs%'"
 visit = Browser()
 
@@ -128,7 +129,7 @@ class Routes(unittest.TestCase):
 
 class Privacy(unittest.TestCase):
     MARKS = ["jane.doe", "example.com", "very-secret-token", "203.0.113.77", "2001:db8::7", "spy-browser", "referrer.example",
-             "secret-message", "confidential", "cookie-value", "test_absent_function"]
+             "secret-message", "secret-argument", "confidential", "cookie-value", "test_absent_function"]
 
     def test_no_sensitive_value_in_the_database(self):
         q = "?email=jane.doe@example.com&token=very-secret-token&ip=203.0.113.77"
@@ -143,8 +144,9 @@ class Privacy(unittest.TestCase):
             visit(path + q, {"email": "jane.doe@example.com", "pwd": "very-secret-token",
                              "log": "jane.doe", "s": "confidential-word", "action": "very-secret-token"}, headers)
         visit("/?s=confidential-word+jane.doe@example.com", headers=headers)
-        for error in ("test_exception", "test_missing_function", "test_late"):
+        for error in ("test_exception", "test_missing_function", "test_late", "test_deep"):
             visit(f"/?{error}=very-secret-token", headers=headers)
+        visit("/?test_mail=1", headers=headers)
         found = events(before)
         self.assertGreaterEqual(len(found), 20)
         self.assertLessEqual(set().union(*found), BASE_FIELDS | OTHER_FIELDS)
@@ -159,6 +161,53 @@ class FatalErrors(unittest.TestCase):
         self.assertEqual((code, e["status"], e["fatal"]), (500, 500, True))
         self.assertEqual((e["fatal_type"], e["fatal_class"], e["fatal_file"]), ("E_ERROR", "DomainException", "plugins/neighbour-plugin/neighbour-plugin.php"))
         self.assertIsInstance(e["fatal_line"], int)
+        # From the call that failed to the first file.
+        self.assertRegex(e["fatal_stack"][0], r"^wp-includes/class-wp-hook\.php\(\d+\)$")
+        self.assertRegex(e["fatal_stack"][-1], r"^index\.php\(\d+\)$")
+
+    def test_stack_without_arguments(self):
+        before = last_id()
+        self.assertIn("argument shown", visit("/?test_deep=1&test_reader=1")[2])  # PHP did write it in its message.
+        e = events(before)[0]
+        self.assertEqual(len(e["fatal_stack"]), 10)
+        for frame in e["fatal_stack"]:
+            self.assertRegex(frame, r"^plugins/neighbour-plugin/neighbour-plugin\.php\(\d+\)$")
+        self.assertNotIn("secret", json.dumps(e))
+
+    def test_stack_cannot_be_made_up(self):
+        trace = "x\nStack trace:\n#0 /var/www/html/wp-content/plugins/jane-doe/jane.php(12): f()\n#1 /var/www/html/wp-login.php(7): g()\n#2 {main}"
+        stack = recorded("/?test_message=" + urllib.parse.quote(trace))[1]["fatal_stack"]
+        self.assertNotIn("wp-login.php(7)", stack)
+        self.assertRegex(stack[-1], r"^index\.php\(")
+        # Even when PHP writes nothing after the message, a file that does not exist is never recorded.
+        e = recorded("/?test_talkative=" + urllib.parse.quote(trace))[1]
+        self.assertNotIn("jane", json.dumps(e))
+        # Nor is a text that does not come from an exception read as a stack.
+        self.assertNotIn("fatal_stack", self.describe(1, trace))
+        self.assertNotIn("fatal_stack", self.describe(256, "Uncaught " + trace))
+
+    def describe(self, level, message, trace=None):
+        error = {"type": level, "message": message, "file": "/x.php", "line": 1, **({} if trace is None else {"trace": trace})}
+        return json.loads(php(f"echo wp_json_encode( describe_fatal_error( json_decode( <<<'E'\n{json.dumps(error)}\nE, true ) ) );"))
+
+    def test_stack_reads_only_the_frames(self):
+        root = "/var/www/html"
+        shell("mkdir -p wp-content/plugins/neighbour-plugin/cache && touch wp-content/plugins/neighbour-plugin/cache/jane.php")
+        lines = [
+            f"{root}/wp-login.php(12): f('{root}/index.php(5): ')", "[internal function]: g()", "/etc/passwd(3): h()", f"{root}/wp-absent.php(4): i()",
+            f"{root}/wp-content/plugins/neighbour-plugin/cache/jane.php(1): j()", f"{root}/wp-login.php(9) : eval()'d code(1): k()",
+            f"{root}/wp-includes/../wp-login.php(8): l()", f"{root}/wp-login.php(123456789): m()", f"{root}/wp-cron.php(13): n()", "{main}"]
+        text = "Uncaught DomainException: x in /x.php:1\nStack trace:\n" + "\n".join(f"#{n} {line}" for n, line in enumerate(lines)) + "\n  thrown"
+        self.assertEqual(self.describe(1, text)["fatal_stack"], ["wp-login.php(12)", "wp-cron.php(13)"])
+        self.assertNotIn("fatal_stack", self.describe(1, "Uncaught DomainException: x in /x.php:1\nStack trace:\n#0 {main}\n  thrown"))
+
+    def test_stack_given_by_php_8_5(self):
+        # Memory and time limits then have a stack too, with arguments in it.
+        frame = {"file": "/var/www/html/wp-login.php", "line": 12, "function": "f", "args": ["secret-argument"]}
+        trace = [frame, {"function": "g"}, "x", {"file": ["x"], "line": 1}, {**frame, "line": 13}, *[frame] * 20]
+        e = self.describe(1, "Allowed memory size of 1 bytes exhausted", trace)
+        self.assertEqual(e["fatal_stack"], ["wp-login.php(12)", "wp-login.php(13)"] + ["wp-login.php(12)"] * 8)
+        self.assertNotIn("secret", json.dumps(e))
 
     def test_exception_that_shows_its_message(self):
         for message in ("jdoe@example.com not found", "SECRET_abcdef123: refused", "password123 invalid", "WP_Query: no", "test_function: x"):
@@ -236,6 +285,74 @@ class FatalErrors(unittest.TestCase):
     def test_error_hidden_by_a_late_warning(self):
         e = recorded("/?test_late=1")[1]
         self.assertEqual((e["fatal"], e.get("fatal_class"), e["route"]), (True, "RuntimeException", "front"))
+
+
+class Background(unittest.TestCase):
+    """Scheduled tasks and e-mails: what fails without anybody seeing it."""
+
+    def setUp(self):
+        self.saved = sql("SELECT HEX(option_value) FROM wp_options WHERE option_name = 'cron'")
+
+    def tearDown(self):
+        sql(f"UPDATE wp_options SET option_value = UNHEX('{self.saved}') WHERE option_name = 'cron'")
+        sql("DELETE FROM wp_options WHERE option_name LIKE '%doing_cron'")
+
+    def run_tasks(self, *hooks, schedule="b:0;", query=""):
+        """Makes these tasks the only ones, then runs WP-Cron. In SQL: wp-cli would start WP-Cron itself, and take its lock."""
+        event = f'a:1:{{s:32:"{hashlib.md5(b"a:0:{}").hexdigest()}";a:3:{{s:8:"schedule";{schedule}s:8:"interval";i:3600;s:4:"args";a:0:{{}}}}}}'
+        tasks = "".join(f's:{len(h)}:"{h}";{event}' for h in hooks)
+        cron = f'a:2:{{i:{int(time.time()) - 1};a:{len(hooks)}:{{{tasks}}}s:7:"version";i:2;}}'
+        sql(f"DELETE FROM wp_options WHERE option_name LIKE '%doing_cron'; UPDATE wp_options SET option_value = '{cron}' WHERE option_name = 'cron'")
+        return recorded("/wp-cron.php" + query)[1]
+
+    def test_task_that_ends_in_a_fatal_error(self):
+        for hook in ("test_task_exception", "test_task_memory"):
+            with self.subTest(hook):
+                e = self.run_tasks(hook)
+                self.assertEqual((e["route"], e["fatal"], e["cron_hook"]), ("cron", True, hook))
+                self.assertNotIn("cron_errors", e)
+
+    def test_no_name_without_a_failed_task(self):
+        # After a plain exit, WordPress still believes that the task is running.
+        for hook in ("test_task_exit", "test_task_harmless"):
+            e = self.run_tasks(hook)
+            self.assertFalse(e["fatal"])
+            self.assertNotIn("cron_hook", e)
+        # An error before any task, or on an ordinary page: the first hook is one of WordPress's own.
+        e = self.run_tasks("test_task_harmless", query="?test_exception=1")
+        self.assertEqual((e["route"], e["fatal"]), ("cron", True))
+        self.assertNotIn("cron_hook", e)
+        self.assertNotIn("cron_hook", recorded("/?test_exception=1")[1])
+
+    def test_task_that_cannot_be_rescheduled(self):
+        e = self.run_tasks("test_task_a", "test_task_b", schedule='s:6:"hourly";', query="?test_no_reschedule=1")
+        self.assertEqual((e["fatal"], e["cron_hook"], e["cron_errors"]), (False, "test_task_a", 2))
+        # One task that fails both ways counts once.
+        e = self.run_tasks("test_task_a", schedule='s:6:"hourly";', query="?test_no_reschedule=1&test_no_unschedule=1")
+        self.assertEqual((e["cron_hook"], e["cron_errors"]), ("test_task_a", 1))
+        e = self.run_tasks("test_task_a", query="?test_no_unschedule=1")
+        self.assertEqual((e["cron_hook"], e["cron_errors"]), ("test_task_a", 1))
+        # The task that stopped everything matters more.
+        e = self.run_tasks("test_task_a", "test_task_exception", query="?test_no_unschedule=1")
+        self.assertEqual((e["cron_hook"], e["cron_errors"]), ("test_task_exception", 2))
+
+    def test_name_of_a_task(self):
+        cases = {
+            "wp_version_check": "wp_version_check", "action_scheduler/run.queue-v2": "action_scheduler/run.queue-v2", "mail-2.0.1": "mail-2.0.1",
+            "send_reminder_123456": "send_reminder_{redacted}", "sync_9f8e7d6c5b_now": "sync_{redacted}_now", "call_06-12-34-56-78": "call_{redacted}",
+            "job_550e8400-e29b-41d4-a716-446655440000": "job_{redacted}", "job_aGhKjLmNbVcXz1Qw": "job_{redacted}", "job_" + "a" * 41: "job_{redacted}",
+            "jane.doe@example.com": "other", "send mail": "other", "envoyé": "other", "": "other", "a\n": "other", "a" * 40 + "_" + "b" * 40: "other",
+            "_".join(["1234", "a"] * 11): "other",  # Longer than 80 characters once redacted.
+        }
+        names = json.dumps(list(cases))
+        found = json.loads(php(f"echo wp_json_encode( array_map( fn( $n ) => task_name( $n ), json_decode( <<<'E'\n{names}\nE ) ) );"))
+        self.assertEqual(dict(zip(cases, found)), cases)
+
+    def test_emails_not_sent(self):
+        e = recorded("/?test_mail=2")[1]
+        self.assertEqual((e["mail_failures"], e["fatal"]), (2, False))
+        for text in ("jane", "example.com", "secret"):
+            self.assertNotIn(text, json.dumps(e))
 
 
 class Threats(unittest.TestCase):

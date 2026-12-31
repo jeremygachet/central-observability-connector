@@ -40,6 +40,25 @@ class Test_Talkative_Exception extends Exception {
 		return $this->getMessage();
 	}
 }
+function test_deep( $secret, $more ) {
+	if ( ! $more ) {
+		throw new DomainException( 'secret-message' );
+	}
+	test_deep( $secret, $more - 1 );
+}
+// Scheduled tasks that end badly, or that WordPress cannot reschedule or remove.
+add_action( 'test_task_exception', fn() => apply_filters( 'test_inner_filter', test_deep( 'secret-argument', 1 ) ) );
+add_action( 'test_task_memory', function () {
+	ini_set( 'memory_limit', '64M' );
+	$x = array();
+	while ( true ) {
+		$x[] = str_repeat( 'x', 100000 );
+	}
+} );
+add_action( 'test_task_exit', fn() => exit );
+// Only ours: WordPress adds its own tasks on every visit where they are missing.
+add_filter( 'pre_reschedule_event', fn( $result, $event ) => isset( $_GET['test_no_reschedule'] ) && str_starts_with( $event->hook, 'test_' ) ? false : $result, 10, 2 );
+add_filter( 'pre_unschedule_event', fn( $result, $time, $hook ) => isset( $_GET['test_no_unschedule'] ) && str_starts_with( $hook, 'test_' ) ? false : $result, 10, 3 );
 add_filter( 'centobs_trusted_rest_namespaces', function ( $namespaces ) {
 	if ( isset( $_SERVER['HTTP_X_TEST_BROKEN_FILTER'] ) ) {
 		throw new LogicException( 'secret-message' );
@@ -75,6 +94,21 @@ add_action( 'init', function () {
 	}
 	if ( isset( $_GET['test_exception'] ) ) {
 		throw new DomainException( 'secret-message jane.doe@example.com' );
+	}
+	if ( isset( $_GET['test_message'] ) ) {
+		throw new DomainException( $_GET['test_message'] );
+	}
+	if ( isset( $_GET['test_deep'] ) ) {
+		// php.ini-production hides the arguments; the PHP default, and the official images, show them.
+		ini_set( 'zend.exception_ignore_args', '0' );
+		ini_set( 'zend.exception_string_param_max_len', '15' );
+		register_shutdown_function( fn() => print 'argument ' . ( str_contains( error_get_last()['message'], "test_deep('secret-argument'" ) ? 'shown' : 'hidden' ) );
+		test_deep( 'secret-argument', 14 );
+	}
+	if ( isset( $_GET['test_mail'] ) ) {
+		for ( $i = 0; $i < (int) $_GET['test_mail']; $i++ ) {
+			wp_mail( 'jane.doe@example.com', 'secret-message', 'secret-message' ); // The container has no mail server.
+		}
 	}
 	if ( isset( $_GET['test_previous'] ) ) {
 		throw new RuntimeException( 'secret-message', 0, new DomainException( 'secret-message' ) );
