@@ -134,6 +134,14 @@ class Pull(Base):
         self.assertEqual(self.pull(output=False), 0)
         self.assertEqual(len(self.out.getvalue().splitlines()), 7)
 
+    def test_standard_output_is_utf8_whatever_the_locale(self):
+        self.site.events = [event(1, fatal_message="Échec")]
+        r = subprocess.run([sys.executable, str(SCRIPT), *self.arguments()], capture_output=True, timeout=20,
+                           env={**os.environ, "PYTHONIOENCODING": "ascii"})
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        self.assertEqual(json.loads(r.stdout.decode())["fatal_message"], "Échec")
+        self.assertEqual(json.loads(self.state.read_text())["cursor"], 1)
+
     def test_killed_between_output_and_state(self):
         with mock.patch.object(collector, "write_state", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
@@ -309,7 +317,10 @@ class NewEvents(Base):
         wrong = {"lone surrogate": "a \ud800 b", "control character": "a \x1b b", "line break": "a\nb", "line separator": "a\u2028b",
                  "301 characters": "a" * 301, "empty": "", "not a text": ["a"], "null": None, "e-mail": "No user for jane.doe@example.com",
                  "encoded e-mail": "jane%40example.com refused", "link": "Loading https://example.com/a failed", "web address": "see www.example.com",
-                 "IPv4": "Call from 203.0.113.77:443 refused", "IPv4 ending a sentence": "Refused 203.0.113.77."}
+                 "IPv4": "Call from 203.0.113.77:443 refused", "IPv4 ending a sentence": "Refused 203.0.113.77.",
+                 "IPv4 after a version": "v1.203.0.113.77", "IPv4 before a number": "203.0.113.77.5", "IPv4 after a digit": "1203.0.113.77",
+                 "web address in capitals": "see WWW.Example.com", "delete": "a \x7f b", "next line": "a \x85 b", "last C1 control": "a \x9f b",
+                 "zero width space": "jane\u200b@example.com", "bidirectional override": "a \u202e b", "soft hyphen": "a \xad b"}
         for field in ("fatal_message", "warning_message", "mail_message"):
             for name, text in wrong.items():
                 with self.subTest(field=field, case=name):
@@ -323,8 +334,8 @@ class NewEvents(Base):
     def test_text_chosen_outside_the_plugin(self):
         # A visitor may choose a host, and whoever adds a plugin its folder: a strange one must not hide the event.
         cases = {
-            "http_call_host": (["ip", "{request}", "localhost", "{redacted}.example.com", "xn--caf-dma.example", "a" * 63 + ".example"],
-                               ["203.0.113.7", "Example.com", "a b.com", "example.com/path", "jane@example.com", "a" * 64, "a." * 130 + "com", 5]),
+            "http_call_host": (["ip", "{request}", "localhost", "0x1.example", "api.0xg", "{redacted}.example.com", "xn--caf-dma.example", "a" * 63 + ".example"],
+                               ["203.0.113.7", "0xcb00714d", "203.0.0x71.0x4d", "a.0x", "Example.com", "a b.com", "example.com/path", "jane@example.com", "a" * 64, "a." * 130 + "com", 5]),
             "cron_hook": (["shop_send/reminders.v2", "purge_{redacted}", "other"], ["a b", "jane@example.com", "a" * 81, "", None]),
         }
         for field, (good, bad) in cases.items():
@@ -336,7 +347,7 @@ class NewEvents(Base):
                     self.assertEqual(self.check(**{field: value}), event(1))
         change = {"event_id": f"{STREAM}-1", "schema_version": 1, "@timestamp": YESTERDAY, "event_name": "site_change", "change": "plugin_installed"}
         for value, expected in {"shop": "shop", "hello.php": "hello.php", "My_Plugin-1.2": "My_Plugin-1.2", "my plugin": None, "../x": None,
-                                "a/b": None, "a" * 101: None}.items():
+                                "a/b": None, "a" * 101: None, "a..b": None, ".hidden": None}.items():
             with self.subTest(component=value):
                 kept = collector.check(json.dumps({**change, "component": value}).encode(), STREAM)
                 self.assertEqual(kept, {**change, "component": expected} if expected else change)
@@ -344,19 +355,39 @@ class NewEvents(Base):
     def test_wrong_new_field_discards_the_line(self):
         wrong = [("fatal_stack", v) for v in ([], "a.php(1)", ["a.php(1)"] * 11, ["other(1)"], ["a.php"], ["/srv/a.php(1)"], ["a/../b.php(1)"],
                                               ["a.php(1): f('x')"], ["a.php(123456789)"], [1])]
-        wrong += [("warning_type", "E_NOTICE"), ("warning_file", "/srv/a.php"), ("warnings", -1), ("warnings", 10**8), ("http_calls", 1.5),
+        wrong += [("warning_type", "E_NOTICE"), ("warning_file", "/srv/a.php"), ("warnings", -1), ("http_calls", 1.5),
                   ("http_calls_failed", True), ("http_calls_ms", "12"), ("http_call_ms", -1), ("http_call_error", "could not resolve x"),
-                  ("http_call_error", "200"), ("mail_failures", 10**7), ("cron_errors", "1"), ("db_ms", float("nan"))]
+                  ("http_call_error", "200"), ("http_call_error", "302"), ("cron_errors", "1"), ("db_ms", float("nan"))]
         for field, value in wrong:
             with self.subTest(field=field, value=value):
                 self.assertIsNone(self.check(**{field: value}))
         for value in ("tls", "503"):
             self.assertIsNotNone(self.check(http_call_error=value))
-        for name, field, value in (("site_change", "change", "user_added"), ("site_change", "outcome", "maybe"), ("site_state", "administrators", -1),
-                                   ("site_state", "plugin_version", "1 0"), ("admin_login", "route", "/wp-login.php")):
-            with self.subTest(field=field):
+        for name, field, value in (("site_change", "change", "user_added"), ("site_change", "change", "theme_activated"),
+                                   ("site_change", "change", "theme_deactivated"), ("site_change", "outcome", "maybe"), ("site_state", "administrators", -1),
+                                   ("site_state", "plugin_version", "1 0"), ("admin_login", "route", "/wp-login.php"),
+                                   ("admin_login", "ip_reputation", "clean")):
+            with self.subTest(field=field, value=value):
                 complete = max((e for e in samples() if e["event_name"] == name), key=len)
                 self.assertIsNone(collector.check(json.dumps({**complete, "@timestamp": YESTERDAY, field: value}).encode(), STREAM))
+
+    def test_highest_value_of_each_number(self):
+        limits = {
+            "status": 999, "duration_ms": 86_400_000, "db_queries": 10**7, "memory_peak_mb": 10**6, "fatal_line": 10**7, "warnings": 10**7,
+            "warning_line": 10**7, "http_calls": 10**6, "http_calls_failed": 10**6, "http_calls_ms": 86_400_000, "http_call_ms": 86_400_000,
+            "mail_failures": 10**6, "cron_errors": 10**6, "db_ms": 86_400_000, "attempts": 65535, "plugins_active": 10_000,
+            "plugins_installed": 10_000, "updates_core": 1, "updates_plugins": 10_000, "updates_themes": 10_000, "failed_logins": 10**9,
+            "period_s": 10**7, "cron_late": 10**6, "buffer_rows": 10**9, "buffer_dropped": 10**12, "ip_list_age_h": 10**6,
+            "administrators": 10**9,
+        }
+        seen = set()
+        for name in collector.REQUIRED:
+            for field, valid in {**collector.REQUIRED[name], **collector.OPTIONAL[name]}.items():
+                if valid(0):
+                    seen.add(field)
+                    with self.subTest(field):
+                        self.assertEqual((valid(limits[field]), valid(limits[field] + 1)), (True, False))
+        self.assertEqual(seen, set(limits))
 
 
 class OtherPrograms(unittest.TestCase):
