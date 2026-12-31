@@ -33,8 +33,8 @@ Quelques noms choisis par vous ou vos développeurs peuvent apparaître :
 Tout se fait dans l'administration de WordPress, avec un compte administrateur : ni ligne de commande, ni FTP.
 
 1. Téléchargez **[central-observability-connector.zip](https://github.com/jeremygachet/central-observability-connector/releases/latest/download/central-observability-connector.zip)**
-   sans le décompresser. Le bouton vert « Code > Download ZIP » de GitHub donne autre chose, le code source : WordPress ne peut pas
-   l'utiliser.
+   sans le décompresser. Le bouton vert « Code > Download ZIP » de GitHub donne autre chose, le code source : ne l'installez pas,
+   les mises à jour ne marcheraient pas.
 2. Dans WordPress, ouvrez la page d'ajout du menu **Extensions**, puis cliquez sur **Téléverser une extension**.
 3. Choisissez le fichier zip, installez l'extension, puis activez-la.
 4. Ouvrez **Réglages > Observabilité**, ou cliquez sur « Réglages » sous le nom de l'extension dans la liste. L'extension enregistre

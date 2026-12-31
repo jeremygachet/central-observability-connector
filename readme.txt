@@ -39,7 +39,7 @@ The collector, the event format and the source code are on [GitHub](https://gith
 
 Everything happens in the WordPress administration, as an administrator: no command line, no FTP.
 
-1. Download [central-observability-connector.zip](https://github.com/jeremygachet/central-observability-connector/releases/latest/download/central-observability-connector.zip) and do not unzip it. The green "Code > Download ZIP" button of GitHub gives the source code, which WordPress cannot use.
+1. Download [central-observability-connector.zip](https://github.com/jeremygachet/central-observability-connector/releases/latest/download/central-observability-connector.zip) and do not unzip it. The green "Code > Download ZIP" button of GitHub gives the source code: do not install it, updates would not work.
 2. In WordPress, open Plugins > Add Plugin ("Add New Plugin" in older versions) and click "Upload Plugin".
 3. Choose the zip, click "Install Now", then "Activate Plugin".
 4. Open Settings > Observability.
