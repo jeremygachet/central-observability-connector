@@ -73,6 +73,7 @@ add_action( 'centobs_cleanup', __NAMESPACE__ . '\\run_cleanup_task', 10, 0 );
 // WordPress registers its own shutdown function first, so this one runs after the "shutdown" action.
 register_shutdown_function( __NAMESPACE__ . '\\record_request' );
 add_action( 'shutdown', __NAMESPACE__ . '\\remember_fatal_error', PHP_INT_MIN );
+add_action( 'set_current_user', __NAMESPACE__ . '\\remember_user', 10, 0 );
 add_action( 'wp_login_failed', __NAMESPACE__ . '\\count_failed_login', 10, 0 );
 add_action( 'wp_mail_failed', __NAMESPACE__ . '\\count_mail_failure' );
 add_action( 'cron_reschedule_event_error', __NAMESPACE__ . '\\count_cron_error', 10, 3 );

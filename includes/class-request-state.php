@@ -110,6 +110,13 @@ final class Request_State {
 	public static ?array $first_warning = null;
 
 	/**
+	 * Accounts that were the current one, only to hide their names in a message.
+	 *
+	 * @var array<int, \WP_User>
+	 */
+	public static array $users = array();
+
+	/**
 	 * Changes made to the site.
 	 *
 	 * @var array<int, array<string, string>>

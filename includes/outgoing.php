@@ -19,6 +19,11 @@ const MAX_DURATION_MS = 86400000;
 // Of what the visitor sent. Above, any host counts as theirs.
 const MAX_EXAMINED_BYTES = 524288; // The request is read twice: as received, and as it is now.
 const MAX_EXAMINED_BODY  = 65536;
+// Beginnings of host names that say nothing about the visitor, even when they were sent.
+const ORDINARY_LABELS = array(
+	...array( 'www', 'web', 'api', 'rest', 'graphql', 'hooks', 'app', 'apps', 'cdn', 'static', 'assets', 'files', 'img', 'images', 'media', 'download', 'downloads' ),
+	...array( 'mail', 'smtp', 'admin', 'auth', 'login', 'account', 'secure', 'pay', 'payment', 'payments', 'checkout', 'shop', 'store', 'blog', 'search', 'update', 'updates', 'test', 'staging' ),
+);
 
 /**
  * Starts the clock, after every other filter: an answer supplied by another plugin is not a call.
@@ -147,7 +152,8 @@ function outgoing_host( string $host ): ?string {
 
 /**
  * Whether the visitor sent this host (pingback, preview of a link): it may then say something about them.
- * A search of the full name, and of the name without its first label, in the address, the parameters, the headers and the body.
+ * A search of the full name, of the name without its first label, and of each label before the last two ("jane-doe.myshopify.com" is
+ * often built from "jane-doe"), in the address, the parameters, the headers and the body.
  * In doubt, the answer is yes.
  *
  * @param string $host Host in lower case.
@@ -165,8 +171,7 @@ function host_sent_by_visitor( string $host, string $own ): bool {
 	$body = (string) file_get_contents( 'php://input', false, null, 0, MAX_EXAMINED_BODY + 1 );
 	$sent = array( $body );
 	foreach ( array( $original, array( $_GET, $_POST, $_COOKIE, array(), $_SERVER ) ) as list( $get, $post, $cookies, , $server ) ) {
-		$headers = array_filter( $server, fn( $name ) => str_starts_with( (string) $name, 'HTTP_' ), ARRAY_FILTER_USE_KEY );
-		array_push( $sent, $server['REQUEST_URI'] ?? '', $get, $post, $cookies, $headers );
+		array_push( $sent, $server['REQUEST_URI'] ?? '', $get, $post, $cookies, visitor_headers( $server ) );
 	}
 	// phpcs:enable
 	$text = '';
@@ -181,16 +186,20 @@ function host_sent_by_visitor( string $host, string $own ): bool {
 	if ( strlen( $body ) > MAX_EXAMINED_BODY || strlen( $text ) > MAX_EXAMINED_BYTES ) {
 		return true;
 	}
-	$pattern = fn( string $name ): string => '/(?<![a-z0-9_-])' . preg_quote( $name, '/' ) . '(?![a-z0-9_-])/';
-	$parent  = substr_count( $host, '.' ) > 1 ? explode( '.', $host, 2 )[1] : null;
+	$pattern = fn( string ...$names ): string => '/(?<![a-z0-9_-])(?:' . implode( '|', array_map( 'preg_quote', $names ) ) . ')(?![a-z0-9_-])/';
+	$labels  = explode( '.', $host );
+	$parts   = array_filter( array_diff( array_slice( $labels, 0, -2 ), ORDINARY_LABELS ), fn( $label ) => strlen( $label ) > 1 );
+	if ( count( $labels ) > 2 ) {
+		$parts[] = explode( '.', $host, 2 )[1];
+	}
 	for ( $decoded = 0; $decoded < 4; $decoded++ ) {
 		$plain = strtolower( $text );
 		if ( 0 !== preg_match( $pattern( $host ), $plain ) ) {
 			return true;
 		}
 		// Every visitor sends the name of the site, which would hide each of its neighbours: "api.example.com" for "www.example.com".
-		$others = null === $parent ? '' : preg_replace( '/(?<![a-z0-9_.-])' . preg_quote( $own, '/' ) . '(?![a-z0-9_.-])/', '', $plain );
-		if ( null !== $parent && ( null === $others || 0 !== preg_match( $pattern( $parent ), $others ) ) ) {
+		$others = ! $parts ? '' : preg_replace( '/(?<![a-z0-9_.-])' . preg_quote( $own, '/' ) . '(?![a-z0-9_.-])/', '', $plain );
+		if ( $parts && ( null === $others || 0 !== preg_match( $pattern( ...array_values( $parts ) ), $others ) ) ) {
 			return true;
 		}
 		// The same letter can be written %61, &#97; or \u0061, and these forms can be nested.

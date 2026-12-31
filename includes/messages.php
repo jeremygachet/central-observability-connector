@@ -37,7 +37,11 @@ const STATIC_SEGMENTS = array(
 // Sentences of PHP itself, without any free part.
 const FIXED_SENTENCES = '/^(?:Allowed memory size of \d{1,15} bytes exhausted \(tried to allocate \d{1,15} bytes\)|Maximum execution time of \d{1,6} seconds? exceeded)$/D';
 
-const VISITOR_HEADERS = array( 'REMOTE_ADDR', 'REMOTE_USER', 'PHP_AUTH_USER', 'PHP_AUTH_PW', 'HTTP_X_FORWARDED_FOR', 'HTTP_FORWARDED', 'HTTP_CLIENT_IP', 'HTTP_X_REAL_IP', 'HTTP_CF_CONNECTING_IP', 'HTTP_USER_AGENT', 'HTTP_X_WP_NONCE' );
+// Values of $_SERVER that say something about the visitor, along with visitor_headers().
+const VISITOR_VALUES = array( 'REMOTE_ADDR', 'REMOTE_USER', 'PHP_AUTH_USER', 'PHP_AUTH_PW' );
+// Headers that every browser or proxy sends, with ordinary words that would be hidden everywhere.
+const ORDINARY_HEADERS = '/^HTTP_(?:(?:ACCEPT|CONTENT_|IF_|SEC_|UPGRADE).*|CACHE_CONTROL|CONNECTION|DNT|EXPECT|KEEP_ALIVE|PRAGMA|PRIORITY|RANGE|SAVE_DATA|TE|(?:X_|FRONT_END_)?HTTPS|X_FORWARDED_(?:PORT|PROTO|SCHEME|SSL))$/D';
+const MAX_USERS        = 20;
 
 /**
  * The preg_ functions answer null or false after an error. Here an error always becomes an exception, hence no message.
@@ -471,6 +475,27 @@ function address_values( string $address ): array {
 }
 
 /**
+ * The headers of the request, except the ordinary ones.
+ *
+ * @param array<int|string, mixed> $server Content of $_SERVER.
+ * @return array<int|string, mixed>
+ */
+function visitor_headers( array $server ): array {
+	return array_filter( $server, fn( $name ) => str_starts_with( (string) $name, 'HTTP_' ) && ! preg_match( ORDINARY_HEADERS, (string) $name ), ARRAY_FILTER_USE_KEY );
+}
+
+/**
+ * Remembers the current account, each time it changes: after wp_logout(), its name can still be in a message. In memory only.
+ * Not wp_get_current_user(): no query after a fatal error.
+ */
+function remember_user(): void {
+	$user = $GLOBALS['current_user'] ?? null;
+	if ( $user instanceof \WP_User && $user->ID && count( Request_State::$users ) <= MAX_USERS ) {
+		Request_State::$users[ $user->ID ] = $user;
+	}
+}
+
+/**
  * Size of the texts in some values, at any depth, plus 64 bytes for each value.
  *
  * @param array<int|string, mixed> $values Values or arrays of values.
@@ -504,13 +529,15 @@ function original_request( bool $keep = false ): ?array {
 /**
  * What the visitor sent, and who is logged in, to be compared with a message. Only read in memory, never recorded.
  * Null if there is too much of it, or if part of it cannot be read: there must be no message then.
+ * The names of the fields, of the cookies and of the headers are not compared: a form usually chooses them, not the visitor.
  *
  * @param string|null $body Body of the request; read from PHP by default.
  * @return string[]|null
  */
 function known_request_values( ?string $body = null ): ?array {
 	$original = original_request();
-	if ( null === $original ) {
+	remember_user();
+	if ( null === $original || count( Request_State::$users ) > MAX_USERS ) {
 		return null;
 	}
 	try {
@@ -518,24 +545,27 @@ function known_request_values( ?string $body = null ): ?array {
 		$sources = array();
 		foreach ( array( $original, array( $_GET, $_POST, $_COOKIE, $_FILES, $_SERVER ) ) as list( $get, $post, $cookies, $files, $server ) ) {
 			$server = array_filter( $server, 'is_string' );
-			array_push( $sources, $get, $post, $cookies, array_intersect_key( $server, array_flip( VISITOR_HEADERS ) ) );
+			array_push( $sources, $get, $post, $cookies, array_intersect_key( $server, array_flip( VISITOR_VALUES ) ) );
+			// The name of our own site is not personal. The headers left out here are read below, or are already in $_COOKIE.
+			$own       = array( $server['HTTP_HOST'] ?? '' );
+			$elsewhere = array_flip( array( 'HTTP_HOST', 'HTTP_COOKIE', 'HTTP_REFERER', 'HTTP_ORIGIN', 'HTTP_AUTHORIZATION' ) );
+			$sources[] = array_diff( array_diff_key( visitor_headers( $server ), $elsewhere ), $own );
+			$sources[] = array_diff( address_values( $server['HTTP_REFERER'] ?? '' ), $own );
+			$sources[] = array_diff( address_values( $server['HTTP_ORIGIN'] ?? '' ), $own );
 			foreach ( $files as $file ) {
 				$sources[] = array( $file['name'] ?? null, $file['full_path'] ?? null );
 			}
 			$sources[] = address_values( $server['REQUEST_URI'] ?? '' );
 			$sources[] = address_values( '?' . ( $server['QUERY_STRING'] ?? '' ) );
-			// The name of our own site is not personal.
-			$sources[] = array_diff( address_values( $server['HTTP_REFERER'] ?? '' ), array( $server['HTTP_HOST'] ?? '' ) );
-
 			$login     = explode( ' ', $server['HTTP_AUTHORIZATION'] ?? $server['REDIRECT_HTTP_AUTHORIZATION'] ?? '', 2 );
 			$sources[] = $login[1] ?? $login[0];
 			if ( 'basic' === strtolower( $login[0] ) ) {
 				$sources[] = explode( ':', (string) base64_decode( $login[1] ?? '' ), 2 ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- name and password of basic authentication.
 			}
 		}
-		// PHP only fills $_POST with forms sent by POST.
+		// PHP only fills $_POST with forms sent by POST. A plugin can fill it since, without reading everything.
 		$type = strtolower( $server['CONTENT_TYPE'] ?? '' );
-		if ( ! $_POST || str_contains( $type, 'json' ) ) {
+		if ( ! $original[1] || str_contains( $type, 'json' ) ) {
 			$body ??= file_get_contents( 'php://input', false, null, 0, KNOWN_BYTES + 1 );
 			if ( ! is_string( $body ) ) {
 				return null;
@@ -543,8 +573,7 @@ function known_request_values( ?string $body = null ): ?array {
 			$sources[] = str_contains( $type, 'form-urlencoded' ) ? address_values( '?' . $body ) : $body;
 		}
 		// phpcs:enable
-		$user = $GLOBALS['current_user'] ?? null; // Not wp_get_current_user(): no query after a fatal error.
-		if ( $user instanceof \WP_User ) {
+		foreach ( Request_State::$users as $user ) {
 			foreach ( array( 'user_login', 'user_email', 'display_name', 'user_nicename' ) as $field ) {
 				$sources[] = $user->data->$field ?? null;
 			}
