@@ -7,7 +7,8 @@ slug=central-observability-connector
 mkdir -p dist
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-rsync -r --exclude-from=.distignore ./ "$tmp/$slug/"
+# Only files known to git: a token or a measurement file left in the folder never goes into the zip.
+git ls-files -z -- "$slug.php" uninstall.php includes languages readme.txt LICENSE | rsync --from0 --files-from=- ./ "$tmp/$slug/"
 find "$tmp/$slug" -type d -exec chmod 755 {} +
 find "$tmp/$slug" -type f -exec chmod 644 {} +
 find "$tmp/$slug" -exec touch -d '2026-01-01T00:00:00Z' {} +
