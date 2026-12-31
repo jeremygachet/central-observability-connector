@@ -1355,7 +1355,7 @@ class WithTheCollector(unittest.TestCase):
             (d / "token").write_text(token + "\n")
             (d / "token").chmod(0o600)
             command = [sys.executable, str(HERE.parent / "collector/collector.py"), "--url", URL, "--site", "example.com", "--allow-http",
-                       "--token", str(d / "token"), "--state", str(d / "state.json"), "--output", str(d / "out.ndjson"), "--limit", "5", "--once"]
+                       "--token", str(d / "token"), "--state", str(d / "state.json"), "--output", str(d / "out.ndjson"), "--limit", "5", "--once", "--format", "flat"]
             try:
                 for turn in range(3):
                     if turn == 2:

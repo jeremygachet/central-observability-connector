@@ -79,6 +79,8 @@ class FakeSite(http.server.BaseHTTPRequestHandler):
 
 
 class Base(unittest.TestCase):
+    format = "flat"  # Easier to read back. The classes about the file itself run again with the default format.
+
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
@@ -95,7 +97,7 @@ class Base(unittest.TestCase):
 
     def arguments(self, *more):
         return ["--url", f"http://127.0.0.1:{self.site.server_port}", "--site", "example.com", "--allow-http",
-                "--token", str(self.dir / "token"), "--state", str(self.state), "--once", *more]
+                "--token", str(self.dir / "token"), "--state", str(self.state), "--once", "--format", self.format, *more]
 
     def pull(self, *more, output=True):
         args = self.arguments("--limit", "3", *more)
@@ -111,7 +113,11 @@ class Base(unittest.TestCase):
         return [json.loads(line) for line in self.output.read_text().splitlines()] if self.output.exists() else []
 
     def ids(self):
-        return [int(e["event_id"].split("-")[1]) for e in self.written()]
+        return [int((e["event_id"] if "event_id" in e else attributes(e)["log.record.uid"]).split("-")[1]) for e in self.written()]
+
+    def line(self, e, site="example.com"):
+        """The line expected in the output for this event."""
+        return collector.to_line(e, site, self.format, 1769862900123456789)
 
     def answer(self, body=b"", count=0, cursor=0, **more):
         self.site.answer = lambda h: h.send(body, count, cursor, **more)
@@ -121,7 +127,7 @@ class Pull(Base):
     def test_every_page_then_resume(self):
         self.assertEqual(self.pull(), 0)
         self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7])
-        self.assertEqual(self.written()[0], {**event(1), "site": "example.com"})
+        self.assertEqual(without_observed_time(self.output.read_text().splitlines()[0]), without_observed_time(self.line(event(1))))
         self.site.events.append(event(8))
         self.pull()
         self.assertEqual(self.ids()[-2:], [7, 8])
@@ -132,14 +138,15 @@ class Pull(Base):
 
     def test_standard_output(self):
         self.assertEqual(self.pull(output=False), 0)
-        self.assertEqual(len(self.out.getvalue().splitlines()), 7)
+        self.assertEqual([without_observed_time(line) for line in self.out.getvalue().splitlines()],
+                         [without_observed_time(self.line(event(n))) for n in range(1, 8)])
 
     def test_standard_output_is_utf8_whatever_the_locale(self):
         self.site.events = [event(1, fatal_message="Échec")]
         r = subprocess.run([sys.executable, str(SCRIPT), *self.arguments()], capture_output=True, timeout=20,
                            env={**os.environ, "PYTHONIOENCODING": "ascii"})
         self.assertEqual(r.returncode, 0, r.stderr[-500:])
-        self.assertEqual(json.loads(r.stdout.decode())["fatal_message"], "Échec")
+        self.assertIn('"Échec"', r.stdout.decode())
         self.assertEqual(json.loads(self.state.read_text())["cursor"], 1)
 
     def test_killed_between_output_and_state(self):
@@ -147,9 +154,43 @@ class Pull(Base):
             with self.assertRaises(KeyboardInterrupt):
                 self.pull()
         with self.output.open("a") as f:
-            f.write('{"event_id": "0123')  # A line cut while it was written.
+            f.write(self.line(event(4))[:30])  # A line cut while it was written.
         self.assertEqual(self.pull(), 0)
         self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7])
+
+    def test_stopped_at_any_byte_of_a_page(self):
+        self.pull()
+        whole = self.output.read_bytes()
+        for cut in range(0, len(whole), 101):
+            with self.subTest(cut):
+                self.output.write_bytes(whole[:cut])
+                self.state.unlink()
+                self.assertEqual(self.pull(), 0)
+                self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7])
+
+    def test_stopped_during_a_rotation(self):
+        def stop(*_):
+            raise KeyboardInterrupt
+        self.site.events = [event(n) for n in range(1, 7)]
+        self.pull()  # Two pages.
+        first, state = self.output.read_bytes(), self.state.read_text()
+        self.site.events += [event(n) for n in range(7, 13)]
+        old = self.dir / "out.ndjson.1"
+        for moment_of_stop, function in {"before the new file": "open", "before the state": "write_state"}.items():
+            with self.subTest(moment_of_stop), mock.patch.object(collector, "MAX_OUTPUT_BYTES", len(first) - 1):
+                self.output.write_bytes(first)
+                self.state.write_text(state)
+                old.unlink(missing_ok=True)
+                real = open
+                # The second case leaves a new file shorter than the size written in the state.
+                fake = stop if function == "write_state" else lambda f, *a, **k: stop() if f == self.output else real(f, *a, **k)
+                with mock.patch.object(collector, function, fake, create=True), self.assertRaises(KeyboardInterrupt):
+                    self.pull()
+                self.assertEqual(old.read_bytes(), first)
+                self.assertEqual(self.output.exists(), function == "write_state")
+                self.assertEqual(self.pull(), 0)
+                self.assertEqual(old.read_bytes(), first)
+                self.assertEqual(self.ids(), list(range(7, 13)))
 
     def test_unreadable_state(self):
         self.pull()
@@ -232,9 +273,149 @@ class Pull(Base):
     def test_lines_of_another_site_in_the_output(self):
         self.pull()
         with self.output.open("a") as f:
-            f.write(json.dumps({**event(90, "a" * 16), "site": "other.example"}) + "\n")
+            f.write(self.line(event(90, "a" * 16), "other.example"))
         self.assertEqual(self.pull(), 0)
         self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7, 90])
+
+    def test_strange_lines_in_the_output(self):
+        self.pull()
+        good = self.output.read_text()
+        record = '{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"timeUnixNano":"%s","attributes":[%s]}]}]}]}'
+        uid = '{"key":"log.record.uid","value":{"stringValue":%s}}'
+        for line in ("[]", "5", "null", '{"resourceLogs":[]}', '{"resourceLogs":5}', record % (1, ""), record % (1, uid % 5), record % (1, uid % '"a-9"'),
+                     record % ("x", uid % f'"example.com/{STREAM}-9"'), record % (1, uid % '"example.com/x-9"'),
+                     '{"event_id":5,"site":"example.com"}', '{"event_id":"x-9","site":"example.com","@timestamp":"2026-01-31T12:34:56.789Z"}'):
+            with self.subTest(line):
+                self.output.write_text(good + line + "\n")
+                self.assertEqual(self.pull(), 0)
+                self.assertEqual(self.output.read_text(), good + line + "\n")
+                self.assertEqual(json.loads(self.state.read_text())["cursor"], 7)
+
+    def test_file_of_the_other_format_refused(self):
+        self.pull()
+        before, state = self.output.read_bytes(), self.state.read_text()
+        self.site.events.append(event(8))
+        self.site.received.clear()
+        other = {"otlp": "flat", "flat": "otlp"}[self.format]
+        self.assertEqual(self.pull("--format", other), 1)
+        self.assertIn(f"this file holds the other format: add --format {self.format}, or choose a new file", self.err.getvalue())
+        self.assertEqual((self.output.read_bytes(), self.state.read_text(), self.site.received), (before, state, []))
+        # A new file keeps the cursor.
+        self.output = self.dir / "new"
+        self.assertEqual(self.pull("--format", other), 0)
+        self.assertEqual(self.ids(), [8])
+
+
+class PullOtlp(Pull):
+    """Every test above, with the default format."""
+    format = "otlp"
+
+
+class Otlp(unittest.TestCase):
+    """Native event to OTLP JSON. See the table in docs/event-format.md."""
+
+    def record(self, e):
+        found = json.loads(collector.to_line(e, "example.com", "otlp", 1))["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
+        self.assertEqual(len({a["key"] for a in found["attributes"]}), len(found["attributes"]))
+        return found
+
+    def attributes(self, **fields):
+        return attributes(collector.to_otlp(event(1, **fields), "example.com", 1))
+
+    def test_exact_line_of_each_sample(self):
+        expected = (ROOT / "tests" / "sample-events.otlp.jsonl").read_text().splitlines(keepends=True)
+        self.assertEqual(len(expected), len(samples()))
+        with mock.patch.object(collector, "VERSION", "0.2.0"):
+            for e, line in zip(samples(), expected):
+                for order in (e, dict(reversed(e.items()))):  # The site chooses the order of the fields.
+                    with self.subTest(e["event_id"]):
+                        self.assertEqual(collector.to_line(order, "example.com", "otlp", 1769862900123456789), line)
+
+    def test_every_field_has_an_attribute(self):
+        native = {name for table in (collector.REQUIRED, collector.OPTIONAL) for fields in table.values() for name in fields}
+        self.assertEqual(native - set(collector.ATTRIBUTES), set())
+        names = [attribute for attribute, *_ in collector.ATTRIBUTES.values()]
+        self.assertEqual(len(names), len(set(names)))
+        rows = [line for line in (ROOT / "docs" / "event-format.md").read_text().split("\n## OpenTelemetry")[1].splitlines() if line.startswith("|")]
+        for name in native:
+            with self.subTest(name):
+                self.assertTrue(any(f"`{name}`" in row and f"`{collector.ATTRIBUTES[name][0]}`" in row for row in rows))
+
+    def test_dates_keep_every_digit(self):
+        for text, expected in (("2026-01-31T12:34:56.789Z", "1769862896789000000"), ("2026-12-31T23:59:59.999Z", "1798761599999000000"),
+                               ("2026-12-31T23:59:59.001Z", "1798761599001000000")):
+            self.assertEqual(self.record(event(1, **{"@timestamp": text}))["timeUnixNano"], expected)
+
+    def test_type_comes_from_the_table(self):
+        found = self.attributes(duration_ms=12, db_ms=0, memory_peak_mb=8, http_calls_ms=12.3)
+        self.assertEqual([repr(found[f"centobs.{n}"]) for n in ("request.duration", "db.duration", "php.memory.peak", "outgoing.duration")],
+                         ["0.012", "0.0", "'8388608'", "0.0123"])
+
+    def test_values_left_out(self):
+        found = self.attributes(method="CLI", status=0)
+        self.assertEqual({"http.request.method", "http.response.status_code", "error.type"} & set(found), set())
+        self.assertEqual(self.attributes(method="OTHER")["http.request.method"], "_OTHER")
+        state = {**next(e for e in samples() if e["event_name"] == "site_state"), "php_version": "", "theme": ""}
+        self.assertEqual({"process.runtime.name", "process.runtime.version", "centobs.theme.name"} & set(attributes(collector.to_otlp(state, "a", 1))), set())
+
+    def test_http_route_only_for_a_complete_template(self):
+        for route, expected in {"rest:/wp/v2/posts/{id}": "/wp/v2/posts/{id}", "rest:/": "/", "rest:/shop/v3/{...}": None, "rest:/{redacted}/v1": None,
+                                "rest:unknown": None, "page:post": None}.items():
+            with self.subTest(route):
+                found = self.attributes(route=route)
+                self.assertEqual((found["centobs.route"], found.get("http.route")), (route, expected))
+
+    def test_error_type(self):
+        for fields, expected in (({"fatal": True, "fatal_type": "E_PARSE", "status": 500}, "E_PARSE"), ({"status": 503}, "503"), ({"status": 404}, None),
+                                 ({"fatal": True, "fatal_type": "E_ERROR", "fatal_class": "App\\Err"}, "App\\Err"), ({"fatal": True, "status": 500}, "500")):
+            with self.subTest(fields):
+                self.assertEqual(self.attributes(**fields).get("error.type"), expected)
+
+    def test_hidden_file_is_not_a_path(self):
+        for name in ("other", "outside"):
+            found = self.attributes(fatal=True, fatal_file=name)
+            self.assertEqual((found.get("code.file.path"), found["centobs.php.error.hidden_file"]), (None, name))
+
+    def test_severity(self):
+        change = {"event_id": f"{STREAM}-1", "schema_version": 1, "@timestamp": YESTERDAY, "event_name": "site_change"}
+        cases = [(event(1), 9), (event(1, fatal=True), 17), (event(1, status=500), 17), (event(1, status=499), 9), (event(1, status=503, threat="xss"), 17),
+                 (event(1, threat="xss"), 13), (event(1, ip_reputation="malicious"), 9),
+                 *((event(1, **{name: n}), 13 if n else 9) for name in ("warnings", "mail_failures", "http_calls_failed", "cron_errors") for n in (0, 1)),
+                 ({**change, "change": "administrator_added", "outcome": "ok"}, 13), ({**change, "change": "file_editor_used"}, 13),
+                 ({**change, "change": "core_updated", "outcome": "ok"}, 9), ({**change, "change": "core_updated", "outcome": "failed"}, 13)]
+        for e, expected in cases:
+            with self.subTest(e):
+                self.assertEqual(self.record(e)["severityNumber"], expected)
+
+    def test_fields_that_contradict_each_other(self):
+        # Each field is checked alone: a hacked site can send any mixture, which must neither stop the collector nor look like an error.
+        complete = next(e for e in samples() if e["event_name"] == "request")
+        found = attributes(collector.to_otlp({**complete, "fatal": False, "status": 200}, "example.com", 1))
+        self.assertEqual((found["centobs.request.fatal"], found["exception.message"], found.get("error.type")), (False, "No cart for {email}", None))
+        for name, optional in collector.OPTIONAL.items():
+            whole = next(e for e in samples() if e["event_name"] == name)
+            for field in optional:
+                with self.subTest(field):
+                    self.record({k: v for k, v in whole.items() if k not in optional or k == field})  # Alone.
+                    self.record({k: v for k, v in whole.items() if k != field})  # All the others.
+
+
+class DefaultFormat(Base):
+    def test_otlp(self):
+        args = self.arguments("--output", str(self.output))
+        at = args.index("--format")
+        before = time.time_ns()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(collector.main(args[:at] + args[at + 2:]), 0)
+        self.assertEqual({tuple(line) for line in self.written()}, {("resourceLogs",)})
+        observed = {line["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["observedTimeUnixNano"] for line in self.written()}
+        self.assertEqual(len(observed), 1)  # One page.
+        self.assertTrue(before <= int(observed.pop()) <= time.time_ns())
+
+    def test_pull_page_returns_native_events(self):
+        a = collector.parse_arguments(self.arguments("--format", "otlp"))
+        good, *_ = collector.pull_page(a, TOKEN, collector.read_state(self.state), 10)
+        self.assertEqual(good, self.site.events)
 
 
 class Validation(Base):
@@ -479,8 +660,12 @@ class HostileSite(Base):
 
     def test_64_megabytes_are_enough(self):
         self.site.events = [event(n) for n in range(1, 5001)]
-        r = self.pull_in_little_memory("--limit", "5000")
-        self.assertEqual((r.returncode, len(self.ids())), (0, 5000), r.stderr[-500:])
+        for self.format in ("flat", "otlp"):
+            with self.subTest(self.format):
+                self.output.unlink(missing_ok=True)
+                self.state.unlink(missing_ok=True)
+                r = self.pull_in_little_memory("--limit", "5000")
+                self.assertEqual((r.returncode, len(self.ids())), (0, 5000), r.stderr[-500:])
         start = b'{"event_id":"'
         bodies = {"new lines": (b"\n" * 19_900_000, 0), "empty arrays": (start + b'x",[' + b"[]," * 6_000_000 + b"[]]}\n", 1),
                   "many lines": ((start + b'"}\n') * 1_200_000, 1_200_000), "one long line": (b"x" * 19_900_000, 0),
@@ -691,6 +876,15 @@ class Continuous(Base):
                 self.assertEqual(r.returncode, 1)
                 self.assertIn(f"another collector already uses this {expected}", r.stderr)
         self.assertEqual(len(self.site.received), received)
+
+
+def attributes(line):
+    """{name: value} of the only record of an OTLP line."""
+    return {a["key"]: next(iter(a["value"].values())) for a in line["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"]}
+
+
+def without_observed_time(line):
+    return re.sub(r'"observedTimeUnixNano":"\d+"', "", line.rstrip("\n"))
 
 
 def samples():
