@@ -396,6 +396,14 @@ namespace CentralObservabilityConnector {
 		request( array( 'REQUEST_URI' => '/cart-of-jane/', 'QUERY_STRING' => 'q=shop' ) );
 		expect( 'No {request} for {request} in {request}', 'No cart for jane in shop', known_request_values( '' ) );
 
+		// Kept from the start of the request: another plugin can empty $_POST before the error.
+		request( post: array( 'a' => "O'Dupont" ) );
+		original_request( true );
+		request();
+		check( 'Client {request} unknown' === mask_message( 'Client Dupont unknown' ), 'a value removed since the start is still compared' );
+		original_request( true );
+		check( 'Client Dupont unknown' === mask_message( 'Client Dupont unknown' ), 'nothing was sent' );
+
 		// Everything together, as the plugin calls it.
 		request( get: array( 'a' => 'Dupont' ) );
 		check( 'Client {request} unknown' === mask_message( uncaught( new \RuntimeException( 'Client Dupont unknown' ) ) ), 'the values of the request are read by default' );

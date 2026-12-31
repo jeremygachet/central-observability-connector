@@ -40,6 +40,12 @@ def recorded(path, *a, browser=visit, **k):
     return code, found[0]
 
 
+def multipart(field, value, file=""):
+    """Body and headers of a form that may contain a file."""
+    name = f'name="{field}"' + (f'; filename="{file}"' if file else "")
+    return f"--B\r\nContent-Disposition: form-data; {name}\r\n\r\n{value}\r\n--B--\r\n".encode(), {"Content-Type": "multipart/form-data; boundary=B"}
+
+
 def changes(after):
     """Site changes recorded since a row, as (change, component, outcome)."""
     found = [e for e in events(after) if e["event_name"] == "site_change"]
@@ -626,6 +632,9 @@ class OutgoingCalls(unittest.TestCase):
         }
         found = json.loads(php(f"echo wp_json_encode( array_map( fn( $h ) => outgoing_host( $h ), json_decode( <<<'E'\n{json.dumps(list(cases))}\nE ) ) );"))
         self.assertEqual(dict(zip(cases, found)), cases)
+
+    def test_host_sent_then_removed_by_a_plugin(self):
+        self.assertEqual(self.summary("dns", "&test_changed=1", *multipart("link", "http://nowhere.invalid/")), (1, 1, "{request}", "dns"))
 
     def test_host_sent_in_a_pingback(self):
         # Anybody can send one. Its XML can write a name in many ways that a search of the text does not see.
@@ -2100,6 +2109,14 @@ class Messages(unittest.TestCase):
         self.assertEqual(self.messages("/Du%70ont/" + path[1:]), hidden)
         self.assertEqual(self.messages(path, headers={"Cookie": "client=Dupont"}), hidden)
         self.assertEqual(self.messages(path, headers={"Referer": "https://example.org/dupont"}), hidden)
+
+    def test_what_the_visitor_sent_then_a_plugin_changed(self):
+        hidden = {"fatal_message": "Client {request} unknown, see {email}"}
+        path = "/?test_client=1&test_changed=1"
+        self.assertEqual(self.messages(path, *multipart("client", "Dupont")), hidden)
+        self.assertEqual(self.messages(path, *multipart("photo", "x", "Dupont.jpg")), hidden)
+        self.assertEqual(self.messages("/Dupont/" + path[1:]), hidden)
+        self.assertEqual(self.messages(path, headers={"Cookie": "client=Dupont"}), hidden)
 
     def test_who_is_logged_in(self):
         wp("user", "update", "test-editor", "--display_name=Marie Dupont")

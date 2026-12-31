@@ -190,6 +190,11 @@ add_action( 'init', function () {
 	if ( isset( $_GET['test_message'] ) ) {
 		throw new DomainException( $_GET['test_message'] );
 	}
+	if ( isset( $_GET['test_changed'] ) ) { // As plugins do once a form is handled. PHP keeps no other copy of a form with files.
+		$_POST = $_REQUEST = $_COOKIE = $_FILES = array();
+		$_SERVER['REQUEST_URI'] = '/';
+		unset( $_SERVER['QUERY_STRING'], $_SERVER['HTTP_REFERER'] );
+	}
 	if ( isset( $_GET['test_client'] ) ) {
 		throw new DomainException( 'Client Dupont unknown, see jane.doe@example.com' ); // Whatever the visitor sent.
 	}
