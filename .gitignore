@@ -1,0 +1,8 @@
+/dist/
+/vendor/
+/composer.lock
+/tests/.env
+__pycache__/
+*.zip
+*.ndjson
+*.token
