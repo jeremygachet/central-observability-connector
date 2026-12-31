@@ -2,6 +2,7 @@
 import base64
 import concurrent.futures
 import hashlib
+import html
 import io
 import json
 import pathlib
@@ -27,6 +28,8 @@ OTHER_FIELDS = {"fatal_type", "fatal_class", "fatal_file", "fatal_line", "threat
                 "fatal_stack", "cron_hook", "cron_errors", "mail_failures",
                 "http_calls", "http_calls_failed", "http_calls_ms", "http_call_host", "http_call_ms", "http_call_error",
                 "warnings", "warning_type", "warning_file", "warning_line", *MESSAGES}
+# Off by default, and read by WordPress with the others at the start of a page: no page pays a query for them.
+OFF = {"centobs_error_messages": "0", "centobs_php_warnings": "0", "centobs_admin_logins": "0"}
 OUR_OPTIONS = "SELECT option_name, option_value FROM wp_options WHERE option_name LIKE '%centobs%'"
 visit = Browser()
 
@@ -68,6 +71,10 @@ def pull(token, after=0, limit=5000, stream="", header="X-Centobs-Token", **more
 def set_max_rows(value):
     wp("config", "set", "CENTOBS_MAX_ROWS", value, "--raw")
     time.sleep(3)  # PHP keeps the previous wp-config.php in memory for 2 seconds.
+
+
+def loaded_options():
+    return {name: value for name, value in json.loads(php("echo wp_json_encode( wp_load_alloptions() );")).items() if name in OFF}
 
 
 def scheduled():
@@ -150,11 +157,11 @@ class Routes(unittest.TestCase):
 class Privacy(unittest.TestCase):
     MARKS = ["jane.doe", "example.com", "very-secret-token", "203.0.113.77", "2001:db8::7", "spy-browser", "referrer.example",
              "secret-message", "secret-argument", "confidential", "cookie-value", "test_absent_function"]
-    OPTIONS = ("centobs_error_messages", "centobs_php_warnings", "centobs_admin_logins")
+    OPTIONS = tuple(OFF)
 
     def tearDown(self):
         for option in self.OPTIONS:
-            wp("option", "delete", option, check=False)
+            wp("option", "update", option, "0")
 
     def test_no_sensitive_value_in_the_database(self):
         found = self.visit_with_sensitive_values()
@@ -475,7 +482,7 @@ if ( isset( $_GET['test_previous_handler'] ) ) {
         wp("option", "update", "centobs_php_warnings", "1")
 
     def tearDown(self):
-        wp("option", "delete", "centobs_php_warnings", check=False)
+        wp("option", "update", "centobs_php_warnings", "0")
 
     def report(self, kinds, previous=None):
         """What the page saw, then the event."""
@@ -489,7 +496,7 @@ if ( isset( $_GET['test_previous_handler'] ) ) {
         return report, handler, found[0]
 
     def test_off_by_default(self):
-        wp("option", "delete", "centobs_php_warnings")
+        wp("option", "update", "centobs_php_warnings", "0")
         _, handler, e = self.report("missing,user")
         self.assertEqual((handler, set(e)), ("NULL", BASE_FIELDS))
 
@@ -928,7 +935,7 @@ class AdminLogins(unittest.TestCase):
         return [e for e in events(before) if e["event_name"] != "request"]
 
     def tearDown(self):
-        wp("option", "delete", "centobs_admin_logins", check=False)
+        wp("option", "update", "centobs_admin_logins", "0")
         wp("user", "remove-cap", "test-editor", "manage_options", check=False)
 
     def test_off_by_default(self):
@@ -1997,7 +2004,7 @@ class Deactivation(unittest.TestCase):
         self.assertEqual(count_rows(), 1)
         self.assertEqual(recorded("/")[1]["route"], "front")
         self.assertEqual(wp("option", "get", "centobs_purge_pending", check=False), "")
-        self.assertEqual(wp("option", "get", "centobs_schema"), "1")
+        self.assertEqual(wp("option", "get", "centobs_schema"), "2")
 
     def test_deletion_when_the_table_is_missing_or_refuses(self):
         self.addCleanup(wp, "plugin", "install", f"/dist/{SLUG}.zip", "--force", "--activate")
@@ -2054,7 +2061,7 @@ class Schema(unittest.TestCase):
             echo table_exists( table() ) ? 'yes' : 'no';"""), "yes")
 
     def test_update_without_activation(self):
-        self.assertEqual(wp("option", "get", "centobs_schema"), "1")
+        self.assertEqual(wp("option", "get", "centobs_schema"), "2")
         sql(f"ALTER TABLE {TABLE} DROP COLUMN failed_logins")
         self.assertIn("table is missing or damaged", Browser().log_in("test-admin")(SETTINGS)[2])
         stream = wp("option", "get", "centobs_stream")
@@ -2063,9 +2070,43 @@ class Schema(unittest.TestCase):
         sql("UPDATE wp_options SET option_value = '0' WHERE option_name = 'centobs_schema'")
         self.assertEqual(visit("/")[0], 200)
         self.assertEqual(recorded("/")[1]["route"], "front")
-        self.assertEqual(wp("option", "get", "centobs_schema"), "1")
+        self.assertEqual(wp("option", "get", "centobs_schema"), "2")
         self.assertEqual(wp("option", "get", "centobs_stream"), stream)
         self.assertIn("centobs_cleanup", scheduled())
+
+    def test_update_from_the_first_version(self):
+        token = set_token()
+        with tempfile.TemporaryDirectory() as d:
+            files = [f"{SLUG}.php", "uninstall.php", "includes", "languages", "readme.txt", "LICENSE"]
+            subprocess.run(["git", "archive", "--format=zip", f"--prefix={SLUG}/", "-o", f"{d}/first.zip", "v0.1.0", *files], cwd=HERE.parent, check=True)
+            compose("cp", f"{d}/first.zip", "cli:/tmp/first.zip")
+        install = lambda path: (wp("plugin", "install", path, "--force"), time.sleep(3))  # PHP keeps the previous files for 2 seconds.
+        try:
+            install("/tmp/first.zip")
+            sql(f"DELETE FROM wp_options WHERE option_name IN ({', '.join(repr(name) for name in OFF)})")
+            sql("UPDATE wp_options SET option_value = '1' WHERE option_name = 'centobs_schema'")
+            before = last_id()
+            self.assertEqual(recorded("/?test_exception=1")[1]["fatal"], True)
+            self.assertEqual((wp("option", "get", "centobs_schema"), loaded_options()), ("1", {}))
+        finally:
+            install(f"/dist/{SLUG}.zip")
+        visit("/hello-world/")
+        self.assertEqual((wp("option", "get", "centobs_schema"), loaded_options()), ("2", OFF))
+        self.assertEqual(visit("/?test_client=1")[0], 500)
+        time.sleep(6)
+        code, _, body = pull(token, before)
+        found = [json.loads(line) for line in body.splitlines()]
+        self.assertEqual((code, [e["route"] for e in found if e["event_name"] == "request"]), (200, ["other", "page:post", "other"]))
+        self.assertEqual(set().union(*found) & MESSAGES, set())
+
+    def test_an_update_keeps_the_choices(self):
+        wp("option", "update", "centobs_admin_logins", "1")
+        try:
+            sql("UPDATE wp_options SET option_value = '1' WHERE option_name = 'centobs_schema'")
+            visit("/")
+            self.assertEqual((wp("option", "get", "centobs_schema"), loaded_options()), ("2", {**OFF, "centobs_admin_logins": "1"}))
+        finally:
+            wp("option", "update", "centobs_admin_logins", "0")
 
     def test_lost_daily_task_is_scheduled_again(self):
         wp("cron", "event", "delete", "centobs_cleanup")
@@ -2088,7 +2129,7 @@ class Messages(unittest.TestCase):
 
     def tearDown(self):
         for option in ("centobs_error_messages", "centobs_php_warnings"):
-            wp("option", "delete", option, check=False)
+            wp("option", "update", option, "0")
 
     def messages(self, *a, **k):
         e = recorded(*a, **k)[1]
@@ -2112,7 +2153,7 @@ class Messages(unittest.TestCase):
         self.assertEqual(self.messages("/?test_call=dns,closed,tls,invalid"), {})
 
     def test_warnings_without_their_option(self):
-        wp("option", "delete", "centobs_php_warnings")
+        wp("option", "update", "centobs_php_warnings", "0")
         self.assertEqual(self.messages("/?test_errors=user"), {})
 
     def test_what_the_visitor_sent(self):
@@ -2324,23 +2365,28 @@ class Settings(unittest.TestCase):
         self.assertEqual(wp("option", "get", "centobs_fingerprint"), before)
 
     def test_options(self):
-        read = lambda: [wp("option", "get", f"centobs_{n}", check=False) for n in ("ip_list_enabled", "detect_threats")]
+        names = {"ip_list": "ip_list_enabled", "detect_threats": "detect_threats", "error_messages": "error_messages",
+                 "php_warnings": "php_warnings", "admin_logins": "admin_logins"}
+        read = lambda: {field for field, name in names.items() if wp("option", "get", f"centobs_{name}", check=False) == "1"}
+        shown = lambda page: {field for field in names if "checked" in re.search(rf'<input[^>]*name="{field}"[^>]*>', page)[0]}
         wp("option", "delete", "centobs_ip_list_enabled", check=False)
         page = self.admin(SETTINGS)[2]
-        boxes = {n: "checked" in re.search(rf'<input[^>]*name="{n}"[^>]*>', page)[0] for n in ("ip_list", "detect_threats")}
-        self.assertEqual(boxes, {"ip_list": False, "detect_threats": True})
-        for text in ("raw.githubusercontent.com", "IP address of your server"):
+        self.assertEqual(shown(page), {"detect_threats"})
+        for text in ("raw.githubusercontent.com", "IP address of your server", "This cannot be guaranteed", "Customer Smith not found",
+                     "Only if no other plugin", "single administrator"):
             self.assertIn(text, page)
         n = self.nonce(page, "centobs_save_options")
-        self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce=n, ip_list="1")[0], 302)
-        self.assertEqual(read(), ["1", "0"])
-        self.assertIn("centobs_update_ip_list", scheduled())
-        self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce="0000000000")[0], 403)
-        self.assertEqual(self.post(self.editor, "centobs_save_options", _wpnonce=n)[0], 403)
-        self.assertEqual(read(), ["1", "0"])
+        for ticked in ({"ip_list"}, {"error_messages"}, {"php_warnings"}, {"admin_logins"}, set(names), set()):
+            self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce=n, **dict.fromkeys(ticked, "1"))[0], 302)
+            self.assertEqual((read(), shown(self.admin(SETTINGS)[2])), (ticked, ticked))
+            self.assertEqual("centobs_update_ip_list" in scheduled(), "ip_list" in ticked)
+        everything = dict.fromkeys(names, "1")
+        self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce="0000000000", **everything)[0], 403)
+        self.assertEqual(self.post(self.editor, "centobs_save_options", _wpnonce=n, **everything)[0], 403)
+        self.assertEqual(read(), set())
         self.post(self.admin, "centobs_save_options", _wpnonce=n, detect_threats="1")
-        self.assertEqual(read(), ["0", "1"])
-        self.assertNotIn("centobs_update_ip_list", scheduled())
+        self.assertEqual(read(), {"detect_threats"})
+        self.assertEqual(loaded_options(), OFF)
 
     def test_link_on_the_plugins_screen(self):
         # Right after activation, the administrator is on this screen.
@@ -2355,13 +2401,28 @@ class Settings(unittest.TestCase):
         for text in ("Central Observability Connector stores technical measurements", "malicious", "failed logins", "name of your theme"):
             self.assertIn(text, page)
 
+    def test_privacy_text_follows_the_options(self):
+        guide = lambda: self.admin("/wp-admin/options-privacy.php?tab=policyguide")[2]
+        texts = {"centobs_error_messages": ("You record the text of error messages", "but a name may remain"),
+                 "centobs_admin_logins": ("You record administrator logins", "without the name"), "centobs_php_warnings": ()}
+        for text in sum(texts.values(), ()):
+            self.assertNotIn(text, guide())
+        for option in texts:
+            wp("option", "update", option, "1")
+            try:
+                page = guide()
+                self.assertEqual({text for text in sum(texts.values(), ()) if text in page}, set(texts[option]))
+            finally:
+                wp("option", "update", option, "0")
+
     def test_french_translation(self):
         # Written directly: WordPress refuses a language whose own translation is not installed.
         sql("REPLACE INTO wp_options (option_name, option_value, autoload) VALUES ('WPLANG', 'fr_FR', 'yes')")
         try:
             page = self.admin(SETTINGS)[2]
-            for text in ("Dernier relevé", "Événements enregistrés", "Empreinte (64 caractères)"):
-                self.assertTrue(text in page, text)
+            for text in ("Dernier relevé", "Événements enregistrés", "Empreinte (64 caractères)",
+                         "Enregistrer le texte des messages d'erreur", "Compter les avertissements PHP", "Enregistrer les connexions des administrateurs"):
+                self.assertTrue(text in html.unescape(page), text)
         finally:
             sql("DELETE FROM wp_options WHERE option_name = 'WPLANG'")
 
@@ -2394,7 +2455,7 @@ class WithTheCollector(unittest.TestCase):
                      "/?test_client=1", "/?test_errors=missing", "/?test_mail=1", "/?test_memory=1") * 2:
             visit(path)
         for option in Privacy.OPTIONS:
-            wp("option", "delete", option)
+            wp("option", "update", option, "0")
         visit("/wp-login.php", {"log": "x", "pwd": "x"})
         wp("option", "delete", "centobs_last_state", check=False)
         time.sleep(6)
@@ -2455,6 +2516,7 @@ class ZUninstall(unittest.TestCase):
         self.assertEqual(visit("/")[0], 200)
         wp("plugin", "install", f"/dist/{SLUG}.zip", "--activate")
         self.assertEqual(recorded("/")[1]["route"], "front")
+        self.assertEqual(loaded_options(), OFF)
 
 
 if __name__ == "__main__":
