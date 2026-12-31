@@ -705,6 +705,85 @@ class Pull(unittest.TestCase):
         self.assertEqual(events(before), [])
 
 
+class Sizes(unittest.TestCase):
+    """Collectors refuse a line above 4,096 bytes, and a page above 64 KB + 1 KB per line asked: too large, it would block every later pull."""
+    MESSAGES = ("fatal_message", "warning_message", "mail_message")
+
+    def store(self, **fields):
+        """Stores one event through the plugin; returns (size of the row, event read back)."""
+        before = last_id()
+        event = json.dumps({"event_name": "request", "route": "front", **fields})
+        php(f"$event = json_decode( <<<'E'\n{event}\nE, true ); with_short_waits( fn() => insert_events( array( $event ), now_ms() ) );")
+        found = events(before)
+        self.assertEqual(len(found), 1)
+        return int(sql(f"SELECT LENGTH(data) FROM {TABLE} WHERE id > {before}")), found[0]
+
+    def test_ordinary_row_unchanged(self):
+        fields = {"fatal_stack": ["index.php(17)"], "fatal_message": "No cart"}
+        self.assertEqual(self.store(**fields)[1], {"event_name": "request", "route": "front", **fields})
+
+    def test_stack_shortened_first(self):
+        stack = [f"plugins/{'a' * 190}/{n}.php(12)" for n in range(10)]
+        size, e = self.store(fatal_stack=stack, fatal_message="é" * 300)  # Each "é" takes 6 bytes.
+        self.assertLessEqual(size, 3500)
+        self.assertGreater(size, 3200)  # No more is removed than needed.
+        self.assertEqual(e["fatal_message"], "é" * 300)
+        self.assertEqual(e["fatal_stack"], stack[:len(e["fatal_stack"])])  # The innermost frames stay.
+
+    def test_messages_removed_next(self):
+        stack = [f"plugins/a/{n}.php(12)" for n in range(10)]
+        for text in ("é" * 300, "\U0001f600" * 300):  # 1,800 and 3,600 bytes.
+            size, e = self.store(fatal_stack=stack, **dict.fromkeys(self.MESSAGES, text))
+            self.assertLessEqual(size, 3500)
+            self.assertEqual((e["event_name"], e["route"], e["fatal_stack"]), ("request", "front", stack[:1]))
+            # The message of the fatal error is the last one to go.
+            self.assertEqual([n for n in self.MESSAGES if n in e], ["fatal_message"] if text[0] == "é" else [])
+
+    def fill(self, count):
+        """Empties the table and adds rows of 3,400 bytes, as a site full of errors would hold. Returns their numbers."""
+        php("with_short_waits( fn() => empty_buffer() );")
+        moment = time.time() - 60
+        e = {"schema_version": 1, "@timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(moment)), "event_name": "request", "method": "GET",
+             "route": "front", "status": 500, "duration_ms": 1.5, "db_queries": 1, "memory_peak_mb": 2, "fatal": True, "fatal_message": ""}
+        e["fatal_message"] = "x" * (3400 - len(json.dumps(e)))
+        before = last_id()
+        add_rows(count, int(moment * 1000), json.dumps(e))
+        return [int(n) for n in sql(f"SELECT id FROM {TABLE} WHERE id > {before} AND LENGTH(data) = 3400 ORDER BY id").splitlines()]
+
+    def test_large_rows_pulled_by_the_first_collector(self):
+        token, numbers = set_token(), self.fill(1000)
+        self.assertEqual(len(numbers), 1000)
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            old = subprocess.run(["git", "show", "v0.1.0:collector/collector.py"], cwd=HERE.parent, check=True, capture_output=True).stdout
+            (d / "collector.py").write_bytes(old)
+            (d / "token").write_text(token + "\n")
+            (d / "token").chmod(0o600)
+            r = subprocess.run([sys.executable, str(d / "collector.py"), "--url", URL, "--site", "example.com", "--allow-http", "--token", str(d / "token"),
+                                "--state", str(d / "state.json"), "--output", str(d / "out.ndjson"), "--once"], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("discarded", r.stderr)
+            lines = [json.loads(line) for line in (d / "out.ndjson").read_text().splitlines()]
+        self.assertEqual([int(e["event_id"].split("-")[1]) for e in lines if e["event_name"] == "request" and e["status"] == 500], numbers)
+
+    def test_page_limited_in_bytes(self):
+        token, numbers = set_token(), self.fill(40)
+        after, seen = 0, []
+        for limit in (1, 1, 10, 20, 5000):
+            _, h, body = pull(token, after, limit)
+            lines = body.splitlines()
+            self.assertEqual(int(h["X-Centobs-Count"]), len(lines))
+            self.assertTrue(len(lines) == 1 or len(body) <= 1024 * limit)  # One line at least, or the pull would never move forward.
+            self.assertEqual(h["X-Centobs-More"], "0" if limit == 5000 else "1")
+            after = h["X-Centobs-Cursor"]
+            seen += [json.loads(line) for line in lines]
+        self.assertEqual([int(e["event_id"].split("-")[1]) for e in seen if e["event_name"] == "request"], numbers)
+
+    @classmethod
+    def tearDownClass(cls):
+        php("with_short_waits( fn() => empty_buffer() );")
+
+
 class SiteState(unittest.TestCase):
     def setUp(self):
         self.token = set_token()
