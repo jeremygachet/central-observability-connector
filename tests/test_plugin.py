@@ -1227,6 +1227,17 @@ class Schema(unittest.TestCase):
         self.assertEqual(recorded("/")[1]["route"], "front")
 
 
+class Messages(unittest.TestCase):
+    """The masking of error messages alone. Its own known limits are in message-cases.php."""
+
+    def test_masking_alone(self):
+        shell("cat > /tmp/message-cases.php", stdin=(HERE / "message-cases.php").read_text())
+        for jit in (0, 1):
+            out = compose("exec", "-T", "cli", "php", "-d", f"pcre.jit={jit}", "/tmp/message-cases.php",
+                          f"/var/www/html/wp-content/plugins/{SLUG}/includes/messages.php", check=False)
+            self.assertTrue(out.endswith("all good"), out[-1500:])
+
+
 class KnownLimits(unittest.TestCase):
     """Known cases where a request is not recorded (see the readme). The next one always is."""
 
