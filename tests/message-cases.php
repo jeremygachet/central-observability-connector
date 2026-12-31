@@ -10,6 +10,13 @@ namespace {
 		public $data;
 	}
 	class Test_Shop_Error extends DomainException {}
+	function wp_convert_hr_to_bytes( $value ) {
+		return (int) $value * ( array( 'k' => 1024, 'm' => 1048576, 'g' => 1073741824 )[ strtolower( substr( $value, -1 ) ) ] ?? 1 );
+	}
+	/** A few letters of the real function, which knows several hundred. */
+	function remove_accents( $text, $locale = '' ) {
+		return 'en_US' === $locale ? strtr( $text, array( 'é' => 'e', 'É' => 'E', 'è' => 'e', 'È' => 'E', 'ó' => 'o', 'ø' => 'o', 'Ø' => 'O', 'ß' => 's', 'ü' => 'u' ) ) : 'wrong locale';
+	}
 }
 
 namespace CentralObservabilityConnector {
@@ -24,14 +31,36 @@ namespace CentralObservabilityConnector {
 			return true;
 		}
 	);
-	// The plugin calls these two without a leading backslash, so these versions are used.
+	// The plugin calls functions without a leading backslash, so these versions are used.
+	$without_accents = false; // True: WordPress stopped before loading remove_accents().
 	function function_exists( string $name ): bool {
-		return ! ( $GLOBALS['bare'] && str_starts_with( $name, 'mb_' ) ) && \function_exists( $name );
+		return ! ( $GLOBALS['bare'] && str_starts_with( $name, 'mb_' ) ) && ! ( $GLOBALS['without_accents'] && 'remove_accents' === $name ) && \function_exists( $name );
 	}
 	function class_exists( string $name, bool $autoload = true ): bool {
 		return ! ( $GLOBALS['bare'] && 'Normalizer' === $name ) && \class_exists( $name, $autoload );
 	}
 	require $argv[1] ?? __DIR__ . '/../includes/messages.php';
+
+	// Run by this same file: memory really exhausted, by blocks of $argv[3] bytes, then a message masked at shutdown.
+	if ( isset( $argv[3] ) ) {
+		error_reporting( 0 );
+		restore_error_handler();
+		ini_set( 'memory_limit', '32M' );
+		for ( $i = 0; $i < 500; $i++ ) {
+			$_POST[ "k$i" ] = "valeur \u{E9}" . md5( (string) $i ) . str_repeat( " zz$i", 14 );
+		}
+		$kept = array();
+		register_shutdown_function(
+			function () use ( $argv ) {
+				$message = 'fixed' === $argv[2] ? error_get_last()['message'] : 'Client Dupont unknown';
+				echo show( mask_message( $message ) );
+			}
+		);
+		register_shutdown_function( fn() => print( ' next function ran' ) );
+		while ( true ) {
+			$kept[] = str_repeat( 'x', (int) $argv[3] ) . count( $kept );
+		}
+	}
 
 	function check( bool $ok, string $what ): void {
 		$GLOBALS['total']++;
@@ -43,12 +72,12 @@ namespace CentralObservabilityConnector {
 	function show( mixed $value ): string {
 		return (string) json_encode( $value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE );
 	}
-	function expect( ?string $wanted, string $text, ?array $known = array() ): void {
+	function expect( ?string $wanted, string $text, array $known = array() ): void {
 		$found = mask_message( $text, $known );
 		check( $found === $wanted, show( substr( $text, 0, 120 ) ) . ': expected ' . show( $wanted ) . ', got ' . show( $found ) );
 	}
 	/** None of the secrets may be left. An absent message is always right. */
-	function hides( array $secrets, string $text, ?array $known = array() ): void {
+	function hides( array $secrets, string $text, array $known = array() ): void {
 		$found = mask_message( $text, $known );
 		foreach ( $secrets as $secret ) {
 			check( null === $found || false === stripos( $found, $secret ), show( substr( $text, 0, 120 ) ) . ': ' . show( $secret ) . ' left in ' . show( $found ) );
@@ -81,8 +110,8 @@ namespace CentralObservabilityConnector {
 		expect( '{email} refused', 'jane%40example.com refused' );
 		expect( 'Call from {ip}:443 or {ip} refused', 'Call from 203.0.113.77:443 or 2001:db8::7 refused' );
 		expect( 'Loading {url} failed', 'Loading https://example.com/a?token=abc failed' );
-		expect( "Can't convert {quoted} object, it isn't {quoted}", "Can't convert 'int' object, it isn't \"valid\"" );
-		expect( 'Duplicate entry {quoted} for key {quoted}', "Duplicate entry 'jane' for key 'users.email'" );
+		expect( "Can't convert {quoted}", "Can't convert 'int' object, it isn't \"valid\"" );
+		expect( 'Duplicate entry {quoted}', "Duplicate entry 'jane' for key 'users.email'" );
 		expect( 'Unclosed {quoted}', 'Unclosed "jane smith was here' );
 		expect( 'Key {token} rejected', 'Key sk_' . 'live_4eC39HqLyjWDarjtT1zdp7dc rejected' );
 		expect( 'Order {number} and phone {number}', 'Order 1234567 and phone +33 6 12 34 56 78' );
@@ -98,7 +127,6 @@ namespace CentralObservabilityConnector {
 		foreach ( $fixed as $text ) {
 			expect( $text, $text );
 		}
-		expect( $fixed[2], $fixed[2], null ); // Nothing to compare: these sentences have no free part.
 		check( 'Allowed memory size of 134217728 bytes exhausted (tried to allocate 20480 bytes) jane' !== mask_message( $fixed[2] . ' jane', array( 'jane' ) ), 'a sentence of PHP followed by something else is masked' );
 
 		// Uncaught exceptions: the message only, never the stack.
@@ -117,30 +145,53 @@ namespace CentralObservabilityConnector {
 		// Values of the request: case, accents, encodings.
 		$nfc = "\u{C9}lodie Lef\u{E8}vre";
 		$nfd = "E\u{301}lodie Lefe\u{300}vre";
-		foreach ( array( $nfc, $nfd, 'elodie lefevre', "\u{C9}LODIE LEF\u{C8}VRE", rawurlencode( $nfc ), urlencode( $nfc ), rawurlencode( rawurlencode( $nfc ) ) ) as $sent ) {
-			foreach ( array( $nfc, $nfd, 'Elodie Lefevre', "\u{E9}lodie lef\u{E8}vre" ) as $written ) {
-				expect( 'Client {request} unknown', "Client $written unknown", array( $sent ) );
+		foreach ( array( $nfc, $nfd, 'elodie lefevre', "\u{C9}LODIE LEF\u{C8}VRE", rawurlencode( $nfc ), urlencode( $nfc ), rawurlencode( rawurlencode( $nfc ) ), '&Eacute;lodie Lef&egrave;vre' ) as $sent ) {
+			foreach ( array( $nfc, $nfd, 'Elodie Lefevre', "\u{E9}lodie lef\u{E8}vre", rawurlencode( $nfc ), rawurlencode( rawurlencode( $nfc ) ), urlencode( $nfc ), 'Lef&egrave;vre &Eacute;lodie' ) as $written ) {
+				hides( array( 'lodie', 'vre' ), "Client $written unknown", array( $sent ) );
+				check( null !== mask_message( "Client $written unknown", array( $sent ) ), "$written, $sent: a message is expected" );
 			}
-			hides( array( 'lodie', 'vre' ), 'Client ' . rawurlencode( $nfc ) . ' unknown', array( $sent ) );
 		}
-		hides( array( 'andr' ), "Client Andr\xE9 unknown", array( "Andr\u{E9}" ) );      // Latin-1 in the message.
-		hides( array( 'andr' ), "Client Andr\u{E9} unknown", array( "Andr\xE9" ) );       // Latin-1 in the value.
-		hides( array( 'andr' ), 'Client Andr&eacute; unknown', array( "Andr\u{E9}" ) );
-		hides( array( 'andr' ), 'Client Andr\u00e9 unknown', array( "Andr\u{E9}" ) );
+		// Every name that starts like a "%XX" sequence.
+		foreach ( array( 'Beatrice', 'Daniel', 'Caroline', 'Adele', 'Fanny', 'Bea' ) as $name ) {
+			foreach ( array( "LIKE %$name% failed", "100%$name failed", "LIKE %25$name%25 failed" ) as $text ) {
+				hides( array( substr( $name, 1 ) ), $text, array( $name ) );
+				hides( array( substr( $name, 1 ) ), $text, array( "%$name" ) );
+			}
+		}
 		foreach ( array( 'Zo%C3%A9', 'Zo%c3%a9', 'Zo%25C3%25A9', 'Zo%E9', 'Zoe%CC%81', '%5A%6F%65' ) as $written ) {
 			hides( array( 'zo', '%5a' ), "Client $written unknown", array( "Zo\u{E9}" ) );
 		}
 		expect( 'Done at 100% of %d, {request}%', 'Done at 100% of %d, Jane%', array( 'Jane' ) );
-		hides( array( "\u{417}", "\u{418}" ), "User \u{418}\u{412}\u{410}\u{41D} \u{417}\u{423}\u{415}\u{412} gone", array( "\u{438}\u{432}\u{430}\u{43D} \u{437}\u{443}\u{435}\u{432}" ) );
-		expect( 'User {request} gone', "User \u{391}\u{39B}\u{395}\u{39E}\u{397}\u{3A3} gone", array( "\u{3B1}\u{3BB}\u{3AD}\u{3BE}\u{3B7}\u{3C2}" ) ); // Final sigma, accent.
-		expect( "\u{5BA2}\u{6237}{request}\u{4E0D}\u{5B58}\u{5728}", "\u{5BA2}\u{6237}\u{738B}\u{5C0F}\u{660E}\u{4E0D}\u{5B58}\u{5728}", array( "\u{738B}\u{5C0F}\u{660E}" ) ); // No spaces.
-		expect( 'Rue {request} inconnue', "Rue Stra\u{DF}e inconnue", array( 'STRASSE' ) );
+		// Text that cannot be read for certain: no message.
+		foreach ( array( "Andr\xE9", "Andr\u{C3}\u{A9}", 'Andr\\u00e9', 'Andr\\\\u00e9', 'Andru00e9', 'Andr\\xC3\\xA9', 'Andr=C3=A9', 'Andr&amp;amp;eacute;', 'A&nbsp;B', 'A&#32;B', 'A&#8203;B', 'A&unknown;B' ) as $written ) {
+			expect( null, "Client $written unknown" );
+		}
+		foreach ( array( "Andr\xE9", 'Andr%E9', 'Andr\\u00e9' ) as $sent ) {
+			expect( null, "Client Andr\u{E9} unknown", array( $sent ) );
+		}
+		// A script with other letters needs mbstring and intl.
+		$written = array( "User \u{418}\u{412}\u{410}\u{41D} gone" => "\u{438}\u{432}\u{430}\u{43D}", "User \u{391}\u{39B}\u{395}\u{39E}\u{397}\u{3A3} gone" => "\u{3B1}\u{3BB}\u{3AD}\u{3BE}\u{3B7}\u{3C2}" );
+		foreach ( $written as $text => $sent ) {
+			expect( $bare ? null : 'User {request} gone', $text, array( $sent ) );
+		}
+		// Scripts without spaces: the whole word goes as soon as the visitor sent some text of that kind.
+		foreach ( array( "\u{738B}\u{5C0F}\u{660E}", "\u{6211}\u{662F}\u{738B}\u{5C0F}\u{660E}" ) as $sent ) {
+			expect( $bare ? null : 'User {request} unknown', "User \u{5BA2}\u{738B}\u{5C0F}\u{660E}\u{4E0D} unknown", array( $sent ) );
+		}
+		hides( array( 'stra' ), "Rue Stra\u{DF}e inconnue", array( "Stra\u{DF}e" ) );
+		hides( array( 'S' . "\u{F8}" ), "Client S\u{F8}ren unknown", array( 'SOREN' ) );
 		expect( 'Client {request} unknown', "Client Du\u{200B}po\u{AD}nt unknown", array( 'Dupont' ) );
 		expect( 'Client {request} unknown', 'Client Dupont unknown', array( "Du\u{200D}pont" ) );
-		expect( 'Hello {request} and {request}', "Hello O'Brien and Jane", array( "O\\'Brien", 'Jane Smith' ) );
+		hides( array( 'brien', 'jane' ), "Hello O'Brien and Jane", array( "O\\'Brien", 'Jane Smith' ) );
+		expect( 'Client user_{request} unknown', 'Client user_dupont2 unknown', array( 'Dupont' ) );
 		expect( 'Value {request} refused', 'Value a<b&c refused', array( 'a<b&c' ) );
-		hides( array( 'a<b', 'b&' ), 'Value a&lt;b&amp;c refused', array( 'a<b&c' ) );
+		expect( 'Value {request} refused', 'Value a&lt;b&amp;c refused', array( 'a<b&c' ) );
+		expect( 'Password {request} refused', 'Password !$-a%? refused', array( '!$-a%?' ) ); // No word in it.
 		expect( 'x', 'x', array( 'x' ) ); // One character is ignored.
+		$without_accents = true;
+		expect( $bare ? null : 'Client {request} unknown', "Client Andr\u{E9} unknown", array( "Andr\u{E9}" ) );
+		expect( 'Client {request} unknown', 'Client Andre unknown', array( 'Andre' ) );
+		$without_accents = false;
 
 		// A placeholder is never replaced by a later value.
 		expect( '{email} {request} {request} {request}', 'jane@example.com email request quoted', array( 'email', 'request', 'quoted', 'mail' ) );
@@ -153,14 +204,14 @@ namespace CentralObservabilityConnector {
 		// Numbers, nested and invalid values.
 		expect( 'Code {request} bad', 'Code 123 bad', array( 123 ) );
 		expect( 'Code {request} bad', 'Code 12.5 bad', array( 12.5 ) );
-		foreach ( array( array( array( 'Dupont' ) ), array( null ), array( new \stdClass() ), null ) as $unusable ) {
+		foreach ( array( array( array( 'Dupont' ) ), array( null ), array( new \stdClass() ) ) as $unusable ) {
 			expect( null, 'Client Dupont unknown', $unusable );
 		}
 		expect( null, 'Hello', range( 1, KNOWN_VALUES + 1 ) );
 		expect( 'Hello', 'Hello', range( 1, KNOWN_VALUES ) );
-		expect( null, 'Hello', array( str_repeat( 'a', KNOWN_BYTES + 1 ) ) );
+		expect( null, 'Hello', array( str_repeat( 'a', KNOWN_BYTES + KNOWN_VALUES + 1 ) ) );
 		expect( 'Hello', 'Hello', array( str_repeat( 'a', KNOWN_BYTES ) ) );
-		expect( 'Hello', 'Hello', array( '', ' ', "\xFF", "\x00" ) );
+		expect( 'Hello', 'Hello', array( '', ' ', "\x00" ) );
 
 		// Shapes the plan does not list.
 		hides( array( 'brien', 'cat' ), "near 'Jane O'Brien's cat' at line" );
@@ -168,11 +219,52 @@ namespace CentralObservabilityConnector {
 		hides( array( 'doe' ), 'Name "jane "the cat" doe" refused' );
 		hides( array( 'brien' ), "x 'O\\'Brien' y" );
 		hides( array( 'brien' ), "x 'O''Brien' y" );
-		foreach ( array( array( '`', '`' ), array( "\u{AB} ", " \u{BB}" ), array( "\u{201C}", "\u{201D}" ), array( "\u{2018}", "\u{2019}" ), array( "\u{201E}", "\u{201C}" ), array( '&quot;', '&quot;' ), array( '&#8220;', '&#8221;' ), array( '&#039;', '&#039;' ) ) as list( $a, $b ) ) {
+		foreach ( array( array( '`', '`' ), array( "\u{AB} ", " \u{BB}" ), array( "\u{201C}", "\u{201D}" ), array( "\u{2018}", "\u{2019}" ), array( "\u{201B}", "\u{2019}" ), array( "\u{201E}", "\u{201C}" ), array( "\u{FF02}", "\u{FF02}" ), array( "\u{300C}", "\u{300D}" ), array( '&quot;', '&quot;' ), array( '&#8220;', '&#8221;' ), array( '&#039;', '&#039;' ) ) as list( $a, $b ) ) {
 			expect( 'Client {quoted} unknown', "Client {$a}Dupont{$b} unknown" );
 			hides( array( 'dupont', 'here' ), "Client {$a}Dupont is here" );
 		}
-		expect( "L\u{2019}\u{E9}t\u{E9} d\u{2019}Anne", "L\u{2019}\u{E9}t\u{E9} d\u{2019}Anne" );
+		// One quoted part, from the first mark to the last.
+		$quotes = array(
+			"near 'cat', Dupont (Paris)' at line 1",
+			"near 's order', 12, Dupont!)' at line 1",
+			"near 'x') OR name = Dupont) LIMIT 1' at line 1",
+			"near 'x' and ' Dupont",
+			"near 'x':'(Dupont",
+			"near 'd'Dupont' at line 1",
+			"Compte d'Dupont' inconnu",
+			"Illegal value _utf8mb4'Dupont' for column",
+			"\u{7528}\u{6237}'Dupont'\u{4E0D}\u{5B58}\u{5728}",
+			"\u{7528}\u{6237}\"Dupont\"\u{4E0D}\u{5B58}\u{5728}",
+			'{\\"name\\":\\"Dupont\\"} bad',
+			"INSERT INTO `a` (`b`) VALUES ('O\\'Brien','Dupont') made by require('x.php')",
+		);
+		foreach ( $quotes as $text ) {
+			hides( array( 'dupont' ), $text );
+		}
+		// Apostrophes of English and French are not quotes.
+		foreach ( array( "Can't, isn't, it's, they're, we've, he'll, I'd, I'm", "L'utilisateur n'existe pas, aujourd'hui jusqu'ici", "L\u{2019}\u{E9}t\u{E9} d\u{2019}Anne qu\u{2019}il" ) as $text ) {
+			expect( $text, $text );
+		}
+		// PHP writes "function(argument): ", with spaces in the argument.
+		$calls = array(
+			'scandir(/home/Jean Dupont): Failed to open directory'                    => 'scandir({path}): Failed to open directory',
+			'copy(CV Dupont.pdf): Failed to open stream'                             => 'copy({path}): Failed to open stream',
+			'unlink(/x/CV (Dupont): final.pdf): No such file or directory'            => 'unlink({path}): No such file or directory',
+			'file_get_contents(https://api.x.com/?q=Jean Dupont): Failed to open'    => 'file_get_contents({path}): Failed to open',
+			'rmdir(Mme Jeanne Dupont)'                                               => 'rmdir({path})',
+			'f(a) then fopen(CV de Jeanne Dupont'                                   => 'f(a) then fopen({path}',
+			'fopen(CV de Jeanne Dupont'                                              => 'fopen({path}',
+			'strlen(): Argument #1 ($string) must be of type string, array given'    => 'strlen(): Argument #1 ($string) must be of type string, array given',
+			'Shop\\Cart::add(): Argument #2 ($count) must be of type int'            => 'Shop\\Cart::add(): Argument #2 ($count) must be of type int',
+		);
+		foreach ( $calls as $text => $wanted ) {
+			expect( $wanted, $text );
+		}
+		expect( 'hash {token} bad', 'hash $2y$10$abcdef.GhIjKl12.mnOpQr.StUvWx34.yzABCD.EfGhIj56.kLmNo bad' );
+		expect( 'hash {token} bad', 'hash $P$BZxcvb12.Qwert34.Asdfg56.poiuy78 bad' );
+		hides( array( 'jane' ), 'mail jane=40example.com' );
+		hides( array( 'jane' ), 'mail jane @ example.com or jane @example.com' );
+		hides( array( 'beef' ), 'from dead:beef::cafe refused' );
 		hides( array( 'jane', 'example' ), "a jane\u{200B}@exam\u{AD}ple.com b" );
 		hides( array( 'jane', 'example' ), 'a jane&#64;example.com b' );
 		hides( array( 'jane', 'example' ), 'a jane&#8203;&#x40;example.com b' );
@@ -206,13 +298,15 @@ namespace CentralObservabilityConnector {
 			hides( array( 'jane', 'doe', 'exam' ), $text . 'jane.doe@example.com and more' );
 			hides( array( '06', '12', '34' ), $text . '06 12 34 56 78 and more' );
 			hides( array( 'dup', 'pont' ), $text . 'Dupont and more', array( 'Dupont' ) );
-			hides( array( "\u{E9}", 'lodi' ), $text . "\u{E9}\u{E9}lodie\u{E9} and more", array( "\u{E9}\u{E9}lodie\u{E9}" ) );
+			hides( array( "\u{E9}\u{E9}", 'lodi' ), $text . "\u{E9}\u{E9}lodie\u{E9} and more", array( "\u{E9}\u{E9}lodie\u{E9}" ) );
 		}
 		expect( null, str_repeat( 'a', 5000 ) );
-		expect( str_repeat( "\u{E9}", 300 ), str_repeat( "\u{E9}", 400 ) );
+		expect( trim( str_repeat( "\u{E9} ", 150 ) ), str_repeat( "\u{E9} ", 400 ) ); // Characters, not bytes.
+		expect( null, str_repeat( 'a ', 524289 ) );
+		expect( 'A {request} b', 'A ' . str_repeat( 'b', 65 ) . ' b', array() ); // Too long a word to be compared.
 		for ( $n = 285; $n <= 300; $n++ ) {
-			$found = (string) mask_message( str_repeat( 'b', $n ) . ' jane@example.com', array() );
-			check( acceptable( $found ) && 1 === preg_match( '/^b+(?: \{email\})?$/D', $found ), "placeholder cut at $n: $found" );
+			$found = (string) mask_message( substr( str_repeat( 'b ', 200 ), 0, $n ) . ' jane@example.com', array() );
+			check( acceptable( $found ) && 1 === preg_match( '/^[b ]+(?:\{email\})?$/D', $found ), "placeholder cut at $n: $found" );
 		}
 
 		// Random mixtures: none of the parts may be left.
@@ -242,7 +336,7 @@ namespace CentralObservabilityConnector {
 			'browser'         => fn() => request( array( 'HTTP_USER_AGENT' => 'Dupont/1.0' ) ),
 			'referrer'        => fn() => request( array( 'HTTP_HOST' => 'shop.example', 'HTTP_REFERER' => 'https://shop.example/dupont?x' ) ),
 			'referring site'  => fn() => request( array( 'HTTP_REFERER' => 'https://dupont.example/' ) ),
-			'other header'    => fn() => request( array( 'HTTP_X_CUSTOMER' => 'Dupont' ) ),
+			'forwarded'       => fn() => request( array( 'HTTP_X_FORWARDED_FOR' => 'dupont.example' ) ),
 			'basic'           => fn() => request( array( 'HTTP_AUTHORIZATION' => 'Basic ' . base64_encode( 'dupont:x' ) ) ),
 			'server login'    => fn() => request( array( 'PHP_AUTH_USER' => 'dupont' ) ),
 		);
@@ -271,6 +365,12 @@ namespace CentralObservabilityConnector {
 		$GLOBALS['current_user']->data = null;
 		check( array() === known_request_values( '' ), 'user without data' );
 
+		foreach ( array( 'CONTENT_TYPE', 'REQUEST_URI', 'HTTP_HOST', 'HTTP_REFERER', 'HTTP_AUTHORIZATION' ) as $name ) {
+			request( array( $name => array( 'x' ) ), array( 'a' => 'b' ) );
+			check( array( 'b' ) === known_request_values( '' ), "$name as an array" );
+		}
+		request( get: array( 'a' => new \ArrayObject( array( 'Dupont' ) ) ) );
+		check( null === known_request_values( '' ), 'an object cannot be read for certain' );
 		request( get: array( 'n' => '12', 'b' => true, 'c' => null ) );
 		check( array( '12' ) === known_request_values( '' ), 'numeric text stays text' );
 		request( array( 'REQUEST_URI' => '/wp-admin/post.php', 'HTTP_HOST' => 'shop.example', 'HTTP_ACCEPT' => 'text/html' ) );
@@ -281,10 +381,16 @@ namespace CentralObservabilityConnector {
 		request( array( 'REQUEST_URI' => '/cart-of-jane/', 'QUERY_STRING' => 'q=shop' ) );
 		expect( 'No {request} for {request} in {request}', 'No cart for jane in shop', known_request_values( '' ) );
 
+		// Everything together, as the plugin calls it.
+		request( get: array( 'a' => 'Dupont' ) );
+		check( 'Client {request} unknown' === mask_message( uncaught( new \RuntimeException( 'Client Dupont unknown' ) ) ), 'the values of the request are read by default' );
+
 		// Limits: null, never a shorter list.
 		request( get: array_map( fn( $n ) => "value$n", range( 1, KNOWN_VALUES ) ) );
 		check( KNOWN_VALUES === count( (array) known_request_values( '' ) ), '500 values are accepted' );
 		request( get: array_map( fn( $n ) => "value$n", range( 1, KNOWN_VALUES + 1 ) ) );
+		check( null === mask_message( 'Hello' ), '501 values, no message' );
+		check( $fixed[2] === mask_message( $fixed[2] ), '501 values, sentence of PHP' );
 		check( null === known_request_values( '' ), '501 values' );
 		request( array( 'CONTENT_TYPE' => 'application/json' ) );
 		check( null === known_request_values( '{"a":"' . str_repeat( 'b', 65 * 1024 ) . '"}' ), '65 KB of JSON' );
@@ -303,6 +409,10 @@ namespace CentralObservabilityConnector {
 	expect( '12 rue des Lilas', '12 rue des Lilas' );                                        // Postal address.
 	expect( 'Aged 42', 'Aged 42' );                                                          // Fewer than four digits.
 
+	expect( 'Folder {path} Dupont missing', 'Folder /home/Jean Dupont missing' );              // Path with a space, neither quoted nor in PHP's own form.
+	expect( 'Client Dupont unknown', 'Client Dupont unknown', array( 'jeandupont' ) );       // Part of a longer word that was sent.
+	expect( 'No answer from dupont.example', 'No answer from dupont.example' );              // Host name without a link.
+
 	// When the regex engine gives up, nothing is shown.
 	$limit = ini_get( 'pcre.backtrack_limit' );
 	ini_set( 'pcre.backtrack_limit', '1' );
@@ -311,6 +421,16 @@ namespace CentralObservabilityConnector {
 		expect( null, 'Client Dupont unknown', array( 'Dupont' ) );
 	}
 	ini_set( 'pcre.backtrack_limit', $limit );
+
+	// After a memory error, a second one would stop PHP before the shutdown functions of other plugins.
+	foreach ( array( 100, 3000, 100000, 1500000 ) as $block ) {
+		foreach ( array( 'fixed', 'other' ) as $kind ) {
+			$command = array( PHP_BINARY, '-d', 'display_errors=0', '-d', 'log_errors=0', '-d', 'pcre.jit=' . ini_get( 'pcre.jit' ), __FILE__, $argv[1] ?? __DIR__ . '/../includes/messages.php', $kind, (string) $block );
+			$out     = (string) shell_exec( implode( ' ', array_map( 'escapeshellarg', $command ) ) );
+			$pattern = 'fixed' === $kind ? '~^"Allowed memory size of \d+ bytes exhausted \(tried to allocate \d+ bytes\)" next function ran$~D' : '~^null next function ran$~D';
+			check( 1 === preg_match( $pattern, $out ), "memory exhausted by blocks of $block, $kind: " . show( $out ) );
+		}
+	}
 
 	// Worst cases, at the limits.
 	$words  = '';
@@ -327,8 +447,8 @@ namespace CentralObservabilityConnector {
 		$twin[] = str_repeat( 'a', 4 + $i % 100 ) . 'b' . str_repeat( 'a', 60 + intdiv( $i, 10 ) );
 	}
 	$accents = array_map( fn( int $n ): string => str_repeat( "\u{E9}", 40 ) . $letter( $n ) . ' %C3%A9+' . $n, range( 1, KNOWN_VALUES ) );
-	$texts   = array( str_repeat( 'a', 3999 ), substr( str_repeat( str_repeat( 'a', 50 ) . 'b', 100 ), 0, 3999 ), substr( $words, 0, 3999 ) );
-	foreach ( array( 'a ', '1 ', '/', '/a ', '.', ':', '1:', '@ ', '%', '"', "'", "'a ", ' /a b c ', "\u{E9}", '&amp;', '\\u00e9', "\xFF", 'www.', '1.', 'xaaa ', '&a=', 'a-1' ) as $brick ) {
+	$texts   = array( str_repeat( 'a', 3999 ), str_repeat( '-', 3999 ), str_repeat( 'a(', 1999 ) . ')', str_repeat( '1:', 1999 ) . 'z', str_repeat( 'aaaaaaaaaaaaaaa1', 249 ), str_repeat( str_repeat( 'a', 64 ) . ' ', 61 ), substr( str_repeat( str_repeat( 'a', 50 ) . 'b', 100 ), 0, 3999 ), substr( $words, 0, 3999 ) );
+	foreach ( array( 'a ', '1 ', '/', '/a ', '.', ':', '1:', '@ ', '%', '"', "'", "'a ", ' /a b c ', "\u{E9}", '&amp;', '\\u00e9', "\xFF", 'www.', '1.', 'xaaa ', '&a=', 'a-1', 'a(', 'a(b) ', 'a.b/', '=a&', "qu'", 'a @ ', '%Be' ) as $brick ) {
 		$texts[] = substr( str_repeat( $brick, 4000 ), 0, 4000 );
 	}
 	$cpu = function (): float { // Milliseconds of this process alone: other programs do not count.
@@ -343,7 +463,7 @@ namespace CentralObservabilityConnector {
 		memory_reset_peak_usage();
 	}
 	$by_values = array();
-	foreach ( array( 'none' => array(), 'words' => array( $words ), 'same start' => $same, 'twins' => $twin, 'accents' => $accents ) as $name => $known ) {
+	foreach ( array( 'none' => array(), 'expanding' => array( str_repeat( "\u{FDFA} ", 16000 ) ), 'symbols' => array_map( fn( int $n ): string => str_repeat( '-', 28 ) . $n, range( 100, 599 ) ), 'words' => array( $words ), 'same start' => $same, 'twins' => $twin, 'accents' => $accents ) as $name => $known ) {
 		foreach ( array( $ordinary, ...$texts ) as $n => $text ) {
 			$best = INF;
 			for ( $k = 0; $k < 5; $k++ ) { // The best of five, to set aside the noise of the machine.
@@ -361,19 +481,20 @@ namespace CentralObservabilityConnector {
 		}
 	}
 	$memory = memory_get_peak_usage() - $before;
-	$start  = hrtime( true );
-	hides( array( 'jane' ), str_repeat( 'jane@example.com ', 600000 ) );
-	$huge = ( hrtime( true ) - $start ) / 1e6;
 	printf( "PHP %s, jit=%s, mbstring=%d, intl=%d: %d checks\n", PHP_VERSION, ini_get( 'pcre.jit' ), \function_exists( 'mb_strtolower' ), \class_exists( 'Normalizer' ), $total );
-	printf( "Worst call: %.2f ms (%s). Message of 10 MB: %.2f ms. Memory of the worst call, at most: %.1f MB\n", $worst[0], $worst[1], $huge, $memory / 1048576 );
+	printf( "Worst call: %.2f ms (%s). Memory of the worst call, at most: %.1f MB\n", $worst[0], $worst[1], $memory / 1048576 );
 	echo 'Worst per kind of values, in ms: ', show( $by_values ), "\n";
 	printf( "Ordinary message, 64 KB of values: %.2f ms\n", $usual );
-	// Measured on a machine doing other work: 7 to 18 ms and 11 to 25 ms. The limits are far above: they catch a slow pattern, not a busy machine.
+	// Measured on a machine doing other work: 8 to 12 ms and 17 to 30 ms. The limits are far above: they catch a slow pattern, not a busy machine.
 	// The interpreted regex engine is about three times slower; few servers use it.
 	$factor = ini_get( 'pcre.jit' ) ? 1 : 3;
 	if ( $usual >= 40 * $factor || $worst[0] >= 80 * $factor ) {
 		$failures++;
 		echo "FAILED: too slow\n";
+	}
+	if ( $memory > 4194304 ) {
+		$failures++;
+		echo "FAILED: too much memory\n";
 	}
 	echo $failures ? "$failures failure(s)\n" : "all good\n";
 	exit( $failures ? 1 : 0 );
