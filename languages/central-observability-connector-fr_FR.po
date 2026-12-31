@@ -67,15 +67,15 @@ msgstr "Annulez ce changement, ou désactivez l'extension."
 msgid "Central Observability Connector cannot be activated here."
 msgstr "Central Observability Connector ne peut pas être activée ici."
 
-#: includes/environment.php:125
+#: includes/environment.php:129
 msgid "Central Observability Connector is deactivated, but its table is locked, probably by a backup, and could not be emptied. Its measurements stay in the database until you activate the plugin again, or delete it."
 msgstr "Central Observability Connector est désactivée, mais sa table est verrouillée, sans doute par une sauvegarde, et n'a pas pu être vidée. Ses mesures restent dans la base jusqu'à ce que vous réactiviez l'extension ou la supprimiez."
 
-#: includes/environment.php:138
+#: includes/environment.php:142
 msgid "Measurements not deleted"
 msgstr "Mesures non effacées"
 
-#: includes/environment.php:142
+#: includes/environment.php:146
 msgid "Back to the plugins"
 msgstr "Retour aux extensions"
 
@@ -284,6 +284,10 @@ msgstr "Comparer l'adresse IP des visiteurs à une liste publique d'adresses mal
 msgid "Once a day, your server downloads the IPsum list from GitHub (raw.githubusercontent.com). GitHub sees the IP address of your server, the time and the name \"central-observability-connector\". It receives neither your site address nor your visitors' addresses: the comparison happens here, and the address is then forgotten. Unticking the box deletes the list."
 msgstr "Une fois par jour, votre serveur télécharge la liste IPsum depuis GitHub (raw.githubusercontent.com). GitHub voit l'adresse IP de votre serveur, l'heure et le nom « central-observability-connector ». Il ne reçoit ni l'adresse de votre site, ni celles de vos visiteurs : la comparaison se fait ici, et l'adresse est ensuite oubliée. Décocher la case efface la liste."
 
-#: uninstall.php:23
+#: uninstall.php:30
 msgid "The table of Central Observability Connector is locked, probably by a backup. Nothing was deleted: try again later."
 msgstr "La table de Central Observability Connector est verrouillée, sans doute par une sauvegarde. Rien n'a été supprimé : réessayez plus tard."
+
+#: uninstall.php:31
+msgid "The table of Central Observability Connector could not be emptied. Nothing was deleted."
+msgstr "La table de Central Observability Connector n'a pas pu être vidée. Rien n'a été supprimé."

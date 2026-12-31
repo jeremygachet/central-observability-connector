@@ -16,11 +16,20 @@ defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 	// After a switch to multisite, the table keeps the prefix of the main site.
 	foreach ( array_unique( array( $wpdb->prefix, $wpdb->base_prefix ) ) as $prefix ) {
 		$table = $prefix . 'centobs_events';
+		if ( null === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
+			continue;
+		}
 		// Some hosts do not grant the DROP privilege: the table then stays, but empty.
-		if ( false === $wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $table ) )
+		if ( false === $wpdb->query( $wpdb->prepare( 'DROP TABLE %i', $table ) )
 			&& false === $wpdb->query( $wpdb->prepare( 'DELETE FROM %i', $table ) ) ) {
 			// Stops WordPress before it deletes the plugin, which could no longer remove its table.
-			wp_die( esc_html__( 'The table of Central Observability Connector is locked, probably by a backup. Nothing was deleted: try again later.', 'central-observability-connector' ) );
+			// phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_errno -- as in includes/lock.php, which is not loaded here.
+			$locked = $wpdb->dbh instanceof mysqli && 1205 === mysqli_errno( $wpdb->dbh );
+			wp_die(
+				$locked
+					? esc_html__( 'The table of Central Observability Connector is locked, probably by a backup. Nothing was deleted: try again later.', 'central-observability-connector' )
+					: esc_html__( 'The table of Central Observability Connector could not be emptied. Nothing was deleted.', 'central-observability-connector' )
+			);
 		}
 	}
 	$wpdb->query( 'SET SESSION lock_wait_timeout = DEFAULT, SESSION innodb_lock_wait_timeout = DEFAULT' );
