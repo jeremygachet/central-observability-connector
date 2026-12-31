@@ -212,7 +212,7 @@ function record_request(): void {
 	$last_error = error_get_last(); // Before anything else: this may be the fatal error.
 	// Even silenced, a warning would replace that error in error_get_last(), and plugins that read it after us would miss it.
 	// A handler that answers "handled" prevents that until it is restored.
-	set_error_handler( fn() => true ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler
+	set_error_handler( fn() => true ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- keeps our own warnings out of the site; restored below.
 	try {
 		$fatal = Request_State::$fatal ?? describe_fatal_error( $last_error );
 		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || ( Request_State::$pull_served && ! $fatal ) || Request_State::$stopped || is_paused() ) {
@@ -224,7 +224,7 @@ function record_request(): void {
 			function () use ( $events, $ts_ms, $fatal ) {
 				if ( $fatal ) {
 					// MySQL will cancel a transaction left open by the error. Doing it first keeps our row out of it.
-					$GLOBALS['wpdb']->query( 'ROLLBACK' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+					$GLOBALS['wpdb']->query( 'ROLLBACK' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- wpdb has no function for this.
 				}
 				if ( insert_events( $events, $ts_ms, Request_State::$failed_logins ) ) {
 					clean_up_sometimes();

@@ -89,7 +89,7 @@ function site_counters( int $previous, int $now, int $dropped ): array {
 		'period_s'       => $previous ? $now - $since : 0,
 		'cron_late'      => count_late_tasks( $now ),
 		'page_cache'     => detect_page_cache(),
-		'buffer_rows'    => (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . table() ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		'buffer_rows'    => (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . table() ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name only.
 		'buffer_dropped' => $dropped,
 	);
 	$updated  = (int) ( get_option( 'centobs_ip_lists' )['updated'] ?? 0 );

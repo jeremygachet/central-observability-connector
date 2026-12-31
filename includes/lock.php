@@ -75,7 +75,7 @@ function end_pause(): void {
 /** True if the last query failed on a lock. wpdb gives the error text only, which depends on the server language. */
 function last_query_hit_a_lock(): bool {
 	$connection = $GLOBALS['wpdb']->dbh;
-	return $connection instanceof \mysqli && LOCK_WAIT_TIMEOUT === mysqli_errno( $connection ); // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_errno
+	return $connection instanceof \mysqli && LOCK_WAIT_TIMEOUT === mysqli_errno( $connection ); // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_errno -- wpdb only gives the text of the error, not its number.
 }
 
 /** To be called right after a query: starts the pause if it failed on a lock. */
