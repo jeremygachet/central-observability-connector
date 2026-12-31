@@ -29,6 +29,7 @@ import secrets
 import signal
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -76,15 +77,15 @@ ROUTE_MODEL = pattern(r"front|page(:[a-z0-9_-]{1,20})?|archive|search|feed|sitem
                       r"|admin|ajax|cron|xmlrpc|other|rest:(unknown|/[\w/.{}-]{0,160})")
 REPUTATION = pattern(r"malicious|suspicious")
 LABEL = r"(?:[a-z0-9_-]{1,63}|\{redacted\})"
-# A last label of digits only would let an IPv4 address through.
-HOST = pattern(rf"ip|\{{request\}}|(?=.{{1,253}}\Z)(?:{LABEL}\.)*(?![0-9]+\Z){LABEL}")
-# Never in a message: control characters, line breaks, lone surrogates, links, e-mail and IPv4 addresses.
-UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]|://|\bwww\.|\S(?:@|%40)(?:[\w-]+\.)+[^\W\d_]{2}"
-                    r"|(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
+# A last label that is a number, decimal or hexadecimal, would let an IPv4 address through.
+HOST = pattern(rf"ip|\{{request\}}|(?=.{{1,253}}\Z)(?:{LABEL}\.)*(?!(?:[0-9]+|0x[0-9a-f]*)\Z){LABEL}")
+# Shapes refused in a message: control characters, line breaks, lone surrogates, links, e-mail and IPv4 addresses (not IPv6).
+UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]|://|\b(?i:www)\.|\S(?:@|%40)(?:[\w-]+\.)+[^\W\d_]{2}"
+                    r"|(?:\d{1,3}\.){3}\d{1,3}")
 
 
 def message(v):
-    return isinstance(v, str) and 0 < len(v) <= 300 and not UNSAFE.search(v)
+    return isinstance(v, str) and 0 < len(v) <= 300 and not UNSAFE.search(v) and all(unicodedata.category(c) != "Cf" for c in v)
 
 
 def stack(v):
@@ -561,6 +562,7 @@ def collect(a):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Whatever the locale says: a character it lacks would stop every pull.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         sys.exit(main())

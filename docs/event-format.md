@@ -24,7 +24,8 @@ Three kinds of text are used below:
 - **file**: path relative to `wp-content` or WordPress, ending in `.php`, 201 characters and `.php` at most, without `..`; or `other`
   (also for `cache`, `tmp` and `uploads` folders), or `outside`.
 - **message**: the text of an error, masked by the plugin, only if the option for messages is on. 1 to 300 characters, on one line,
-  removed if invalid: also when it holds a control character, a lone surrogate, an e-mail address, a link or an IPv4 address.
+  removed if invalid: also when it holds a control or invisible format character, a lone surrogate, or a recognised shape of e-mail
+  address, link or IPv4 address. These shapes are a second barrier, not a guarantee, and IPv6 addresses are not looked for.
 - **version**: 40 characters at most, letters, digits, `_ . + ~ -`.
 
 ## `request`: one request handled by PHP
@@ -54,7 +55,7 @@ Three kinds of text are used below:
 | `http_calls` | integer | Blocking outgoing HTTP calls, 1,000,000 at most |
 | `http_calls_failed` | integer | Of these, failed or answered with 400 or more; 1,000,000 at most |
 | `http_calls_ms` | number | Time spent in these calls, 86,400,000 at most |
-| `http_call_host` | text | Host of the worst call (a failure first, then the slowest), only if it failed or took 1 second or more. Lower case, 253 characters at most; labels of `a-z 0-9 _ -` or `{redacted}`; `ip` for an IP address; `{request}` for a host sent by the visitor. Removed if invalid |
+| `http_call_host` | text | Host of the worst call (a failure first, then the slowest), only if it failed or took 1 second or more. Lower case, 253 characters at most; labels of `a-z 0-9 _ -` or `{redacted}`; `ip` for an IP address; the last label is never a number, decimal or hexadecimal (`0x…`); `{request}` for a host sent by the visitor. Removed if invalid |
 | `http_call_ms` | number | Duration of that call, 86,400,000 at most |
 | `http_call_error` | text | If that call failed: `timeout`, `dns`, `connect`, `tls`, `blocked`, `other`, or the status code from 400 (`"503"`) |
 | `mail_failures` | integer | E-mails that WordPress could not hand over, 1,000,000 at most |
@@ -92,7 +93,7 @@ The name that was tried is never kept.
 | `buffer_rows` | integer | Rows waiting in the site |
 | `buffer_dropped` | integer | Events deleted before they were pulled, since the previous state. An estimate based on row numbers |
 | `ip_list_age_h` | integer | Only if the list was downloaded: age in hours |
-| `administrators` | integer | Accounts with the `administrator` role, read from the database |
+| `administrators` | integer | Accounts with the `administrator` role, read from the database; 1,000,000,000 at most |
 | `plugin_version` | version | Version of this plugin |
 
 ## `site_change`: something was changed on the site
