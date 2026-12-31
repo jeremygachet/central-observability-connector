@@ -195,6 +195,12 @@ add_action( 'init', function () {
 		$_SERVER['REQUEST_URI'] = '/';
 		unset( $_SERVER['QUERY_STRING'], $_SERVER['HTTP_REFERER'] );
 	}
+	if ( isset( $_GET['test_filled'] ) ) {
+		$_POST['test'] = 'x';
+	}
+	if ( isset( $_GET['test_logout'] ) ) {
+		wp_logout();
+	}
 	if ( isset( $_GET['test_client'] ) ) {
 		throw new DomainException( 'Client Dupont unknown, see jane.doe@example.com' ); // Whatever the visitor sent.
 	}

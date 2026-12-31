@@ -39,6 +39,7 @@ namespace CentralObservabilityConnector {
 	function class_exists( string $name, bool $autoload = true ): bool {
 		return ! ( $GLOBALS['bare'] && 'Normalizer' === $name ) && \class_exists( $name, $autoload );
 	}
+	require dirname( $argv[1] ?? __DIR__ . '/../includes/messages.php' ) . '/class-request-state.php';
 	require $argv[1] ?? __DIR__ . '/../includes/messages.php';
 
 	// Run by this same file: memory really exhausted, by blocks of $argv[3] bytes, then a message masked at shutdown.
@@ -91,6 +92,7 @@ namespace CentralObservabilityConnector {
 		$_COOKIE = $cookie;
 		$_FILES  = $files;
 		unset( $GLOBALS['current_user'] );
+		Request_State::$users = array();
 	}
 	/** Text that PHP gives for an exception nobody caught. */
 	function uncaught( \Throwable $e ): string {
@@ -351,6 +353,9 @@ namespace CentralObservabilityConnector {
 			'referring site'  => fn() => request( array( 'HTTP_REFERER' => 'https://dupont.example/' ) ),
 			'forwarded'       => fn() => request( array( 'HTTP_X_FORWARDED_FOR' => 'dupont.example' ) ),
 			'basic'           => fn() => request( array( 'HTTP_AUTHORIZATION' => 'Basic ' . base64_encode( 'dupont:x' ) ) ),
+			'any header'      => fn() => request( array( 'HTTP_X_CUSTOMER' => 'Dupont' ) ),
+			'origin'          => fn() => request( array( 'HTTP_ORIGIN' => 'https://dupont.example' ) ),
+			'proxy'           => fn() => request( array( 'HTTP_HOST' => 'shop.example', 'HTTP_X_FORWARDED_HOST' => 'dupont.example' ) ),
 			'server login'    => fn() => request( array( 'PHP_AUTH_USER' => 'dupont' ) ),
 		);
 		foreach ( $sources as $name => $prepare ) {
@@ -375,6 +380,17 @@ namespace CentralObservabilityConnector {
 		$GLOBALS['current_user']       = new \WP_User();
 		$GLOBALS['current_user']->data = (object) array( 'user_login' => 'jdupont', 'user_email' => 'j@example.com', 'display_name' => 'Jeanne Dupont', 'user_nicename' => 'jd' );
 		expect( 'User {request} or {request} refused', 'User Dupont or Jeanne refused', known_request_values( '' ) );
+		$GLOBALS['current_user'] = new \WP_User(); // Another account since, as after wp_logout().
+		$GLOBALS['current_user']->ID = 0;
+		expect( 'User {request} or {request} refused', 'User Dupont or Jeanne refused', known_request_values( '' ) );
+		for ( $i = 8; $i <= 28; $i++ ) {
+			$GLOBALS['current_user']     = new \WP_User();
+			$GLOBALS['current_user']->ID = $i;
+			remember_user();
+		}
+		check( null === known_request_values( '' ), 'too many accounts' );
+		request();
+		$GLOBALS['current_user']       = new \WP_User();
 		$GLOBALS['current_user']->data = null;
 		check( array() === known_request_values( '' ), 'user without data' );
 
@@ -390,6 +406,12 @@ namespace CentralObservabilityConnector {
 		check( array( '12' ) === known_request_values( '' ), 'numeric text stays text' );
 		request( array( 'REQUEST_URI' => '/wp-admin/post.php', 'HTTP_HOST' => 'shop.example', 'HTTP_ACCEPT' => 'text/html' ) );
 		check( array( 'post.php' ) === known_request_values( '' ), 'fixed parts of WordPress are not values' );
+
+		// Headers that every browser or proxy sends, and the name of our own site.
+		$own = array( 'HTTP_HOST' => 'shop.example', 'HTTP_X_FORWARDED_HOST' => 'shop.example', 'HTTP_ORIGIN' => 'https://shop.example', 'HTTP_REFERER' => 'https://shop.example/' );
+		$all = array( 'ACCEPT_LANGUAGE', 'ACCEPT_ENCODING', 'CONNECTION', 'CACHE_CONTROL', 'PRAGMA', 'SEC_FETCH_MODE', 'SEC_CH_UA', 'UPGRADE_INSECURE_REQUESTS', 'IF_NONE_MATCH', 'DNT', 'CONTENT_TYPE', 'X_FORWARDED_PROTO', 'COOKIE' );
+		request( $own + array_fill_keys( array_map( fn( $name ) => "HTTP_$name", $all ), 'ordinary' ) );
+		check( array() === known_request_values( '' ), 'ordinary headers are not values: ' . show( known_request_values( '' ) ) );
 
 		request( array( 'REQUEST_URI' => '/cart/?a=Dupont', 'HTTP_REFERER' => 'https://shop.example/author/jane/', 'HTTP_HOST' => 'shop.example' ) );
 		expect( 'No cart of the author for {request} or {request}', 'No cart of the author for Dupont or Jane', known_request_values( '' ) );
@@ -414,6 +436,14 @@ namespace CentralObservabilityConnector {
 			check( $held - memory_get_usage() > 1000000, "$name: not kept" );
 			check( null === mask_message( 'Client Dupont unknown' ), "$name: still no message once removed" );
 		}
+		original_request( true );
+
+		// A plugin fills $_POST itself when PHP does not read the body.
+		request( array( 'CONTENT_TYPE' => 'text/plain' ) );
+		original_request( true );
+		$_POST = array( 'a' => 'b' );
+		expect( 'Client {request} unknown', 'Client Dupont unknown', known_request_values( 'Dupont' ) );
+		request();
 		original_request( true );
 
 		// Everything together, as the plugin calls it.
@@ -448,6 +478,10 @@ namespace CentralObservabilityConnector {
 	expect( '{path} Jean Dupont.pdf missing', 'uploads/2026/CV Jean Dupont.pdf missing' );    // Relative path with spaces, outside quotation marks.
 	expect( 'Client Dupont unknown', 'Client Dupont unknown', array( 'jeandupont' ) );       // Part of a longer word that was sent.
 	expect( 'No answer from dupont.example', 'No answer from dupont.example' );              // Host name without a link.
+
+	request( post: array( 'Dupont' => '1' ) );
+	expect( 'Client Dupont unknown', 'Client Dupont unknown', known_request_values( '' ) );    // Name of a field, not its value.
+	request();
 
 	// When the regex engine gives up, nothing is shown.
 	$limit = ini_get( 'pcre.backtrack_limit' );

@@ -656,6 +656,20 @@ class OutgoingCalls(unittest.TestCase):
         self.assertEqual(self.recorded_host("api.example.com", x="example.com"), "{request}")
         self.assertEqual(self.recorded_host("api.mail.shop.example.com", x="jane@mail.shop.example.com"), "{request}")
 
+    def test_host_built_from_a_value_sent(self):
+        host = "jane-dupont.myshopify.example"
+        for sent in ({"x": "jane-dupont"}, {"x": "Jane-Dupont"}, {"x": "jane-dupont@example.org"}, {"x": '{"a":"\\u006aane-dupont"}'},
+                     {"REQUEST_URI": "/?shop=jane-dupont"}, {"HTTP_X_SHOP": "jane-dupont"}):
+            self.assertEqual(self.recorded_host(host, **sent), "{request}", sent)
+        self.assertEqual(self.recorded_host("www." + host, x="jane-dupont"), "{request}")
+        self.assertEqual(self.recorded_host("li.myshopify.example", x="li"), "{request}")
+        for sent in ("jane", "dupont", "jane-dupont-2", "my-jane-dupont"):  # Only the whole word.
+            self.assertEqual(self.recorded_host(host, x=sent), host)
+        self.assertEqual(self.recorded_host("jane-dupont.example", x="jane-dupont"), "jane-dupont.example")  # Known limit: two labels.
+        # Ordinary words say nothing about the visitor, nor do the headers that every browser sends.
+        self.assertEqual(self.recorded_host("api.service.example", x="api"), "api.service.example")
+        self.assertEqual(self.recorded_host("fr.service.example", HTTP_ACCEPT_LANGUAGE="fr,en;q=0.5", HTTP_SEC_FETCH_SITE="none"), "fr.service.example")
+
     def test_encoded_host_sent_by_the_visitor(self):
         name = "jane-doe.example"
         escaped = "".join(f"\\u{ord(c):04x}" for c in name)
@@ -2113,6 +2127,9 @@ class Messages(unittest.TestCase):
         self.assertEqual(self.messages("/Du%70ont/" + path[1:]), hidden)
         self.assertEqual(self.messages(path, headers={"Cookie": "client=Dupont"}), hidden)
         self.assertEqual(self.messages(path, headers={"Referer": "https://example.org/dupont"}), hidden)
+        self.assertEqual(self.messages(path, headers={"X-Customer": "Dupont"}), hidden)
+        # A body that PHP does not read, although a plugin has filled $_POST since.
+        self.assertEqual(self.messages(path + "&test_filled=1", b"Dupont", {"Content-Type": "text/plain"}), hidden)
 
     def test_what_the_visitor_sent_then_a_plugin_changed(self):
         hidden = {"fatal_message": "Client {request} unknown, see {email}"}
@@ -2126,6 +2143,9 @@ class Messages(unittest.TestCase):
         wp("user", "update", "test-editor", "--display_name=Marie Dupont")
         try:
             self.assertEqual(self.messages("/?test_client=1", browser=Browser().log_in("test-editor")),
+                             {"fatal_message": "Client {request} unknown, see {email}"})
+            # wp_logout() replaces the current account.
+            self.assertEqual(self.messages("/?test_client=1&test_logout=1", browser=Browser().log_in("test-editor")),
                              {"fatal_message": "Client {request} unknown, see {email}"})
         finally:
             wp("user", "update", "test-editor", "--display_name=test-editor")
