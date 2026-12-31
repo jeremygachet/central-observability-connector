@@ -176,8 +176,16 @@ namespace CentralObservabilityConnector {
 		foreach ( $written as $text => $sent ) {
 			expect( $bare ? null : 'User {request} gone', $text, array( $sent ) );
 		}
+		// The end of a line written as two characters, right before a name too short to be looked for inside a word.
+		foreach ( array( '\n', '\r', '\t', '\r\n' ) as $end ) {
+			foreach ( array( 'Bob', 'Ed', "Zo\u{E9}" ) as $name ) {
+				hides( array( $name ), "line{$end}$name unknown", array( $name ) );
+				hides( array( $name ), "line$end" . rawurlencode( $name ) . ' unknown', array( $name ) );
+			}
+			expect( "line{$end}Bob unknown", "line{$end}Bob unknown", array( 'Jane' ) );
+		}
 		// Scripts without spaces: the whole word goes as soon as the visitor sent some text of that kind.
-		foreach ( array( "\u{738B}\u{5C0F}\u{660E}", "\u{6211}\u{662F}\u{738B}\u{5C0F}\u{660E}" ) as $sent ) {
+		foreach ( array( "\u{738B}\u{5C0F}\u{660E}", rawurlencode( "\u{738B}\u{5C0F}\u{660E}" ), rawurlencode( rawurlencode( "\u{738B}\u{5C0F}\u{660E}" ) ), '&#29579;&#23567;&#26126;', "\u{6211}\u{662F}\u{738B}\u{5C0F}\u{660E}" ) as $sent ) {
 			expect( $bare ? null : 'User {request} unknown', "User \u{5BA2}\u{738B}\u{5C0F}\u{660E}\u{4E0D} unknown", array( $sent ) );
 		}
 		hides( array( 'stra' ), "Rue Stra\u{DF}e inconnue", array( "Stra\u{DF}e" ) );
@@ -222,7 +230,7 @@ namespace CentralObservabilityConnector {
 		hides( array( 'doe' ), 'Name "jane "the cat" doe" refused' );
 		hides( array( 'brien' ), "x 'O\\'Brien' y" );
 		hides( array( 'brien' ), "x 'O''Brien' y" );
-		foreach ( array( array( '`', '`' ), array( "\u{AB} ", " \u{BB}" ), array( "\u{201C}", "\u{201D}" ), array( "\u{2018}", "\u{2019}" ), array( "\u{201B}", "\u{2019}" ), array( "\u{201E}", "\u{201C}" ), array( "\u{FF02}", "\u{FF02}" ), array( "\u{300C}", "\u{300D}" ), array( '&quot;', '&quot;' ), array( '&#8220;', '&#8221;' ), array( '&#039;', '&#039;' ) ) as list( $a, $b ) ) {
+		foreach ( array( array( '`', '`' ), array( "\u{AB} ", " \u{BB}" ), array( "\u{201C}", "\u{201D}" ), array( "\u{2018}", "\u{2019}" ), array( "\u{201B}", "\u{2019}" ), array( "\u{201E}", "\u{201C}" ), array( "\u{FF02}", "\u{FF02}" ), array( "\u{300C}", "\u{300D}" ), array( "\u{300A}", "\u{300B}" ), array( "\u{301D}", "\u{301F}" ), array( '&quot;', '&quot;' ), array( '&#8220;', '&#8221;' ), array( '&#039;', '&#039;' ) ) as list( $a, $b ) ) {
 			expect( 'Client {quoted} unknown', "Client {$a}Dupont{$b} unknown" );
 			hides( array( 'dupont', 'here' ), "Client {$a}Dupont is here" );
 		}
@@ -417,6 +425,7 @@ namespace CentralObservabilityConnector {
 	expect( 'Aged 42', 'Aged 42' );                                                          // Fewer than four digits.
 
 	expect( 'Folder {path} Dupont missing', 'Folder /home/Jean Dupont missing' );              // Path with a space, neither quoted nor in PHP's own form.
+	expect( '{path} Jean Dupont.pdf missing', 'uploads/2026/CV Jean Dupont.pdf missing' );    // Relative path with spaces, outside quotation marks.
 	expect( 'Client Dupont unknown', 'Client Dupont unknown', array( 'jeandupont' ) );       // Part of a longer word that was sent.
 	expect( 'No answer from dupont.example', 'No answer from dupont.example' );              // Host name without a link.
 
@@ -428,6 +437,10 @@ namespace CentralObservabilityConnector {
 		expect( null, 'Client Dupont unknown', array( 'Dupont' ) );
 	}
 	ini_set( 'pcre.backtrack_limit', $limit );
+
+	// Too many places to hide: no message.
+	expect( null, str_repeat( '-+', 2000 ), array_map( fn( int $n ): string => str_repeat( '-+', $n ), range( 1, 30 ) ) );
+	expect( 'Value {request} refused', 'Value -+-+ refused', array_map( fn( int $n ): string => str_repeat( '-+', $n ), range( 1, 30 ) ) );
 
 	// After a memory error, a second one would stop PHP before the shutdown functions of other plugins.
 	foreach ( array( 100, 3000, 100000, 1500000 ) as $block ) {
@@ -451,10 +464,18 @@ namespace CentralObservabilityConnector {
 	}
 	$twin = array(); // Every group of four bytes is in the text, so that each value has to be searched for.
 	for ( $i = 0; $i < KNOWN_VALUES; $i++ ) {
-		$twin[] = str_repeat( 'a', 4 + $i % 100 ) . 'b' . str_repeat( 'a', 60 + intdiv( $i, 10 ) );
+		$twin[] = str_repeat( 'a', 4 + $i % 100 ) . 'b' . str_repeat( 'a', 40 + intdiv( $i, 10 ) );
 	}
 	$accents = array_map( fn( int $n ): string => str_repeat( "\u{E9}", 40 ) . $letter( $n ) . ' %C3%A9+' . $n, range( 1, KNOWN_VALUES ) );
-	$texts   = array( str_repeat( 'a', 3999 ), str_repeat( '-', 3999 ), str_repeat( 'a(', 1999 ) . ')', str_repeat( '1:', 1999 ) . 'z', str_repeat( 'aaaaaaaaaaaaaaa1', 249 ), str_repeat( str_repeat( 'a', 64 ) . ' ', 61 ), substr( str_repeat( str_repeat( 'a', 50 ) . 'b', 100 ), 0, 3999 ), substr( $words, 0, 3999 ) );
+	$variants = array(); // The same signs in 500 different cases: each one is found everywhere.
+	for ( $i = 0; $i < KNOWN_VALUES; $i++ ) {
+		$variants[] = implode( '-', array_map( fn( int $bit ): string => ( $i >> $bit ) & 1 ? 'A' : 'a', range( 0, 8 ) ) ) . '-';
+	}
+	$pieces = array(); // 500 pieces of one repeated pattern.
+	for ( $i = 0; $i < KNOWN_VALUES; $i++ ) {
+		$pieces[] = substr( str_repeat( '-+-*-#-!', 10 ), $i % 8, 2 + intdiv( $i, 8 ) );
+	}
+	$texts = array( str_repeat( 'a-', 2000 ), str_repeat( '-+-*-#-!', 500 ), str_repeat( 'a', 3999 ), str_repeat( '-', 3999 ), str_repeat( 'a(', 1999 ) . ')', str_repeat( '1:', 1999 ) . 'z', str_repeat( 'aaaaaaaaaaaaaaa1', 249 ), str_repeat( str_repeat( 'a', 64 ) . ' ', 61 ), substr( str_repeat( str_repeat( 'a', 50 ) . 'b', 100 ), 0, 3999 ), substr( $words, 0, 3999 ) );
 	foreach ( array( 'a ', '1 ', '/', '/a ', '.', ':', '1:', '@ ', '%', '"', "'", "'a ", ' /a b c ', "\u{E9}", '&amp;', '\\u00e9', "\xFF", 'www.', '1.', 'xaaa ', '&a=', 'a-1', 'a(', 'a(b) ', 'a.b/', '=a&', "qu'", 'a @ ', '%Be' ) as $brick ) {
 		$texts[] = substr( str_repeat( $brick, 4000 ), 0, 4000 );
 	}
@@ -470,7 +491,7 @@ namespace CentralObservabilityConnector {
 		memory_reset_peak_usage();
 	}
 	$by_values = array();
-	foreach ( array( 'none' => array(), 'expanding' => array( str_repeat( "\u{FDFA} ", 16000 ) ), 'symbols' => array_map( fn( int $n ): string => str_repeat( '-', 28 ) . $n, range( 100, 599 ) ), 'words' => array( $words ), 'same start' => $same, 'twins' => $twin, 'accents' => $accents ) as $name => $known ) {
+	foreach ( array( 'none' => array(), 'expanding' => array( str_repeat( "\u{FDFA} ", 16000 ) ), 'symbols' => array_map( fn( int $n ): string => str_repeat( '-', 28 ) . $n, range( 100, 599 ) ), 'words' => array( $words ), 'same start' => $same, 'twins' => $twin, 'accents' => $accents, 'variants' => $variants, 'pieces' => $pieces ) as $name => $known ) {
 		foreach ( array( $ordinary, ...$texts ) as $n => $text ) {
 			$best = INF;
 			for ( $k = 0; $k < 5; $k++ ) { // The best of five, to set aside the noise of the machine.
