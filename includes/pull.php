@@ -15,6 +15,7 @@ defined( 'ABSPATH' ) || exit;
 const REST_NAMESPACE = 'central-observability-connector/v1';
 const REST_PATH      = '/events';
 const SETTLE_MS      = 5000;
+const MAX_PAGE_ROWS  = 1000; // Whatever is asked: larger pages would not fit in the 40 MB that WordPress leaves to a page by default.
 const TOKEN_FORMAT   = '/^centobs_[A-Za-z0-9_-]{43}$/D'; // As made by collector.py --new-token.
 
 /** The token presented in X-Centobs-Token or "Authorization: Bearer", or an empty string if it does not have the exact format. */
@@ -225,12 +226,13 @@ function prepare_pull( array $status, int $after ): array {
  * @param string $stream     Name of the stream.
  * @param int    $after      Last number received by the collector.
  * @param int    $checkpoint Date of that row.
- * @param int    $limit      Highest number of rows.
+ * @param int    $limit      Highest number of rows, reduced to MAX_PAGE_ROWS.
  * @return array{body: string, count: int, cursor: int, checkpoint: int, more: bool}|null
  */
 function read_page( string $stream, int $after, int $checkpoint, int $limit ): ?array {
 	global $wpdb;
-	$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, ts_ms, data FROM %i WHERE id > %d ORDER BY id LIMIT %d', table(), $after, $limit + 1 ) );
+	$limit = min( $limit, MAX_PAGE_ROWS );
+	$rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT id, ts_ms, data FROM %i WHERE id > %d ORDER BY id LIMIT %d', table(), $after, $limit + 1 ) );
 	if ( '' !== $wpdb->last_error ) {
 		return null; // A failed read must not pass for "nothing new".
 	}

@@ -76,9 +76,11 @@ function describe_fatal_error( ?array $error ): ?array {
 function fatal_stack( array $error ): array {
 	$calls = array();
 	if ( E_ERROR === $error['type'] && str_starts_with( $error['message'], 'Uncaught ' ) ) {
-		// The message of the exception comes before its stack, and could imitate one: only the last stack counts.
-		$start = strrpos( $error['message'], "\nStack trace:\n" );
-		$lines = false === $start ? array() : explode( "\n", substr( $error['message'], $start + 14, 65536 ) );
+		// The message of the exception comes before its stack, and could imitate one: only the last stack counts, and only if
+		// PHP wrote the place of this very error just before it.
+		$start  = strrpos( $error['message'], "\nStack trace:\n" );
+		$is_php = false !== $start && str_ends_with( substr( $error['message'], 0, $start ), " in {$error['file']}:{$error['line']}" );
+		$lines  = $is_php ? explode( "\n", substr( $error['message'], $start + 14, 65536 ) ) : array();
 		foreach ( array_slice( $lines, 0, 100 ) as $line ) {
 			if ( preg_match( '/^#\d+ (.+?)\((\d{1,7})\): /', $line, $m ) ) {
 				$calls[] = array( $m[1], (int) $m[2] );

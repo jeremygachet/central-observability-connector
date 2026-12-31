@@ -60,7 +60,7 @@ Three kinds of text are used below:
 | `http_call_error` | text | If that call failed: `timeout`, `dns`, `connect`, `tls`, `blocked`, `other`, or the status code from 400 (`"503"`) |
 | `mail_failures` | integer | E-mails that WordPress could not hand over, 1,000,000 at most |
 | `mail_message` | message | Of the first failed e-mail |
-| `cron_hook` | text | Scheduled task running at a fatal error, or the first that could not be rescheduled or removed. 80 characters of `A-Z a-z 0-9 _ . / -` and `{redacted}` at most, or `other`. Removed if invalid |
+| `cron_hook` | text | Scheduled task running at a fatal error, or the first that could not be rescheduled or removed. 80 characters of `A-Z a-z 0-9 _ . / -` and `{redacted}` at most, or `other`. The name is chosen by the developer of the site or of a plugin. Not known with `ALTERNATE_WP_CRON`. Removed if invalid |
 | `cron_errors` | integer | Scheduled tasks that could not be rescheduled or removed, 1,000,000 at most |
 | `db_ms` | number | Time in the database, only if the site already sets `SAVEQUERIES`; 86,400,000 at most |
 
@@ -128,7 +128,7 @@ Renaming or removing a field, or changing its meaning, increases `schema_version
 | Parameter | Content |
 |---|---|
 | `after` | Last row number received, 0 at first |
-| `limit` | 1 to 5000, 1000 by default |
+| `limit` | 1 to 5000, 1000 by default. A page never holds more than 1000 events, or 1 KB per event asked |
 | `stream` | Stream received last, empty at first |
 | `checkpoint` | Checkpoint received last, 0 at first |
 

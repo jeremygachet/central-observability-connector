@@ -41,8 +41,8 @@ function count_cron_error( $error, $hook = '', $event = null ): void {
 }
 
 /**
- * Name of a scheduled task. What looks like an identifier is redacted: several digits, even in groups ("06-12-34"), or a long
- * mixture of letters and digits.
+ * Name of a scheduled task. What looks like an identifier is redacted: every part with a digit when the name has four digits or
+ * more, even far apart ("call_06_a_12"), or a long mixture of letters and digits.
  *
  * @param mixed $hook Name of the hook.
  */
@@ -50,9 +50,10 @@ function task_name( $hook ): string {
 	if ( ! is_string( $hook ) || ! preg_match( '#^[A-Za-z0-9_./-]{1,80}$#D', $hook ) ) {
 		return 'other';
 	}
+	$many = preg_match( '/(?:\d\D*){4}/', $hook );
 	$name = (string) preg_replace_callback(
 		'#[A-Za-z0-9]*\d[A-Za-z0-9]*(?:[_./-][A-Za-z0-9]*\d[A-Za-z0-9]*)*|[A-Za-z]{41,}#',
-		fn( $m ) => strlen( $m[0] ) >= 16 || preg_match( '/(?:\d\D*){4}/', $m[0] ) ? '{redacted}' : $m[0],
+		fn( $m ) => $many || strlen( $m[0] ) >= 16 ? '{redacted}' : $m[0],
 		$hook
 	);
 	return '' === $name || strlen( $name ) > 80 ? 'other' : $name;
@@ -60,11 +61,12 @@ function task_name( $hook ): string {
 
 /**
  * Name of the scheduled task that a fatal error has just stopped, or null. WordPress leaves its hook at the bottom of the
- * list of current hooks. An error elsewhere in wp-cron.php leaves another one there ("init"): the variable of its loop tells them apart.
+ * list of current hooks. An error elsewhere in wp-cron.php leaves another one there ("init"): the variable of its loop tells them
+ * apart, and tasks only start once "wp_loaded" is over. With ALTERNATE_WP_CRON, the loop runs inside a function: no name then.
  */
 function stopped_task(): ?string {
 	$hook = $GLOBALS['wp_current_filter'][0] ?? null;
-	return wp_doing_cron() && null !== $hook && ( $GLOBALS['hook'] ?? null ) === $hook ? task_name( $hook ) : null;
+	return wp_doing_cron() && did_action( 'wp_loaded' ) && null !== $hook && 'wp_loaded' !== $hook && ( $GLOBALS['hook'] ?? null ) === $hook ? task_name( $hook ) : null;
 }
 
 /**
