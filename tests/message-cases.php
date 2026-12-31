@@ -356,6 +356,9 @@ namespace CentralObservabilityConnector {
 			'any header'      => fn() => request( array( 'HTTP_X_CUSTOMER' => 'Dupont' ) ),
 			'origin'          => fn() => request( array( 'HTTP_ORIGIN' => 'https://dupont.example' ) ),
 			'proxy'           => fn() => request( array( 'HTTP_HOST' => 'shop.example', 'HTTP_X_FORWARDED_HOST' => 'dupont.example' ) ),
+			'file header'     => fn() => request( array( 'HTTP_CONTENT_DISPOSITION' => 'attachment; filename="CV Dupont.pdf"' ) ),
+			'redirected login' => fn() => request( array( 'REDIRECT_REMOTE_USER' => 'dupont' ) ),
+			'certificate'     => fn() => request( array( 'SSL_CLIENT_S_DN_CN' => 'Jeanne Dupont' ) ),
 			'server login'    => fn() => request( array( 'PHP_AUTH_USER' => 'dupont' ) ),
 		);
 		foreach ( $sources as $name => $prepare ) {

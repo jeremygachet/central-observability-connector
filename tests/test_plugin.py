@@ -670,12 +670,36 @@ class OutgoingCalls(unittest.TestCase):
             self.assertEqual(self.recorded_host(host, **sent), "{request}", sent)
         self.assertEqual(self.recorded_host("www." + host, x="jane-dupont"), "{request}")
         self.assertEqual(self.recorded_host("li.myshopify.example", x="li"), "{request}")
-        for sent in ("jane", "dupont", "jane-dupont-2", "my-jane-dupont"):  # Only the whole word.
+        # Sites are often named after a person: spaces, accents and signs are then changed.
+        for sent in ("Jane Dupont", "jane_dupont", "jane+dupont", "Jane  &amp; Dupont", "Jan\u00e9 Dupont", "JAN\u00c9-DUPONT", "Jane\u0301.Dupont", "Jan%C3%A9%20Dupont", "Jan%E9 Dupont"):
+            self.assertEqual(self.recorded_host(host, x=sent), "{request}", sent)
+        self.assertEqual(self.recorded_host("jane_dupont.myshopify.example", x="jane-dupont"), "{request}")
+        self.assertEqual(self.recorded_host("_jane.service.example", x="_jane"), "{request}")
+        for name in ("-", "_", "_a"):  # Nothing to look for.
+            self.assertEqual(self.recorded_host(f"{name}.service.example", x="b - _ a"), f"{name}.service.example")
+        # Known limits: only the whole word.
+        for sent in ("jane", "dupont", "janedupont", "jane-dupont-2", "jane-dupont-shop", "my-jane-dupont"):
             self.assertEqual(self.recorded_host(host, x=sent), host)
         self.assertEqual(self.recorded_host("jane-dupont.example", x="jane-dupont"), "jane-dupont.example")  # Known limit: two labels.
         # Ordinary words say nothing about the visitor, nor do the headers that every browser sends.
         self.assertEqual(self.recorded_host("api.service.example", x="api"), "api.service.example")
         self.assertEqual(self.recorded_host("fr.service.example", HTTP_ACCEPT_LANGUAGE="fr,en;q=0.5", HTTP_SEC_FETCH_SITE="none"), "fr.service.example")
+
+    def test_cost_of_comparing_a_host(self):
+        # At the limit of size, with what costs most: accents, signs and beginnings of the name. The memory must stay under what is asked to be free.
+        for text in ("\u00e9", "e\u0301", "jane ", "jane-", "%C3%A9", " ", "\\xE9"):
+            with self.subTest(text):
+                ms, memory, host = json.loads(php(f'''
+                    $_POST = array( 'x' => substr( str_repeat( "{text}", 500000 ), 0, 500000 ) );
+                    $before = memory_get_usage();
+                    function_exists( 'memory_reset_peak_usage' ) && memory_reset_peak_usage();
+                    $start = hrtime( true );
+                    $host  = outgoing_host( 'jane-dupont.myshopify.example' );
+                    echo wp_json_encode( array( ( hrtime( true ) - $start ) / 1e6, memory_get_peak_usage() - $before, $host ) );'''))
+                print(f"{text!r}: {ms:.0f} ms, {memory / 1048576:.1f} MB")
+                self.assertEqual(host, "jane-dupont.myshopify.example")
+                self.assertLess(ms, 500)
+                self.assertLess(memory, 8388608)
 
     def test_encoded_host_sent_by_the_visitor(self):
         name = "jane-doe.example"
@@ -2212,6 +2236,9 @@ class Messages(unittest.TestCase):
                 $mailer->isSMTP();
                 $mailer->Host = '127.0.0.1';
                 $mailer->Port = 2525;
+                $mailer->SMTPAuth = isset( $GLOBALS['test_login'] );
+                $mailer->Username = $GLOBALS['test_login'] ?? '';
+                $mailer->Password = 'x';
             } );
             $file   = wp_tempnam();
             $server = proc_open( array( PHP_BINARY, WP_PLUGIN_DIR . '/neighbour-plugin/smtp.php', $file ), array(), $pipes );
@@ -2224,6 +2251,7 @@ class Messages(unittest.TestCase):
 """ + json.dumps(cases) + """
 E, true ) as $mail ) {
                 file_put_contents( $file, $mail['reply'] );
+                $GLOBALS['test_login']        = $mail['login'] ?? null;
                 Request_State::$mail_failures = 0;
                 Request_State::$mail_message  = null;
                 $sent    = wp_mail( $mail['to'], 'Subject', 'Text', $mail['headers'] );
@@ -2251,11 +2279,14 @@ E, true ) as $mail ) {
         cases += [("User helene unknown", {"headers": ["Cc: H\u00e9l\u00e8ne <c3@three.example>"]}, "RCPT TO"), ("\u00e9lodie refused", accents, "RCPT TO"),
                   ("one@x.example,jane.doe refused", {"to": person}, "RCPT TO"), ("one@x.example(jane.doe) refused", {"to": person}, "RCPT TO"),
                   ("x refused", {"to": [f"a{n}@example.com" for n in range(51)]}, "RCPT TO")]
+        for login in ("jane.doe", "jane.doe@dupont-martin.example"):  # Account on the mail server.
+            cases += [("Sender address rejected: not owned by user jane.doe", {"login": login}, command) for command in ("MAIL FROM", "RCPT TO")]
+        cases.append(("dupont-martin.example disabled", {"login": "jane.doe@dupont-martin.example"}, "RCPT TO"))
         for case, found in zip(cases, self.refused_mails(cases)):
             self.assertIsNone(found, case)
 
     def test_message_about_nobody(self):
-        full, janet = self.refused_mails([("Mailbox full", {}, "RCPT TO"), ("Janet refused", {"to": "jane@one.example"}, "RCPT TO")])
+        full, janet = self.refused_mails([("Mailbox full", {"login": "shop"}, "RCPT TO"), ("Janet refused", {"to": "jane@one.example"}, "RCPT TO")])
         self.assertRegex(full, r"^SMTP Error: The following recipients failed: \{email\} Mailbox full")
         self.assertIn("Janet refused", janet)
 
