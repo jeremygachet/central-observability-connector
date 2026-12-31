@@ -19,7 +19,8 @@ archive: the zip only contains files that Git tracks. `git add` a new one first.
 
 ```sh
 python3 -m unittest discover -s tests -p test_collector.py   # collector alone, 30 seconds
-tests/run.sh                                                 # everything, on a disposable WordPress
+python3 -m unittest discover -s tests -p test_opentelemetry.py   # its output read by the real OpenTelemetry Collector, 1 minute
+tests/run.sh                                                 # everything but the line above, on a disposable WordPress
 WP_IMAGE=6.5-php8.1-apache tests/run.sh                      # another WordPress and PHP
 DB_IMAGE=mysql:8.4 tests/run.sh                              # another database
 MEASURE=1 tests/run.sh                                       # also measures the cost per page
