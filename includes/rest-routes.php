@@ -52,9 +52,9 @@ const CORE_REST_SEGMENTS = array(
 /**
  * Remembers the route of the first REST call; the next ones are internal.
  *
- * @param mixed  $result  Passed through.
- * @param mixed  $request Unused.
- * @param string $route   Route pattern.
+ * @param mixed $result  Passed through.
+ * @param mixed $request Unused.
+ * @param mixed $route   Route pattern.
  * @return mixed
  */
 function remember_rest_route( $result, $request, $route ) {

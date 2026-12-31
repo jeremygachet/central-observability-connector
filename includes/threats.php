@@ -194,7 +194,10 @@ function decode_twice( string $text ): string {
  * @param string $text Decoded text.
  */
 function unfold_lookups( string $text ): string {
-	for ( $i = 0; $i < 3 && str_contains( $text, '${' ); $i++ ) {
+	for ( $i = 0; $i < 3; $i++ ) {
+		if ( ! str_contains( $text, '${' ) ) {
+			break;
+		}
 		$next = preg_replace( '~\$\{(?:(?:lower|upper):|[^${}]{0,40}?:-)([^${}]{0,20})\}~', '$1', $text );
 		if ( null === $next || $next === $text ) {
 			break;

@@ -10,6 +10,7 @@ namespace CentralObservabilityConnector;
 defined( 'ABSPATH' ) || exit;
 
 // phpcs:disable WordPress.DB.DirectDatabaseQuery -- the plugin's own table, which a cache would make wrong.
+// phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter -- only the table name, built from $wpdb->prefix.
 
 /**
  * Records the state of the site if the last one is more than an hour old. To be called inside with_short_waits().

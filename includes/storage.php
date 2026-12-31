@@ -39,7 +39,8 @@ function table_exists( string $table ): bool {
 function table_is_sound(): bool {
 	global $wpdb;
 	$suppressed = $wpdb->suppress_errors( true );
-	$result     = $wpdb->query( 'SELECT id, ts_ms, data, failed_logins FROM ' . table() . ' LIMIT 0' );
+	$table      = table();
+	$result     = $wpdb->query( "SELECT id, ts_ms, data, failed_logins FROM $table LIMIT 0" );
 	$wpdb->suppress_errors( $suppressed );
 	return false !== $result;
 }
@@ -61,14 +62,14 @@ function create_table(): void {
 	global $wpdb;
 	require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 	dbDelta(
-		'CREATE TABLE ' . table() . " (
+		'CREATE TABLE ' . table() . ' (
 		id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 		ts_ms bigint(20) unsigned NOT NULL,
 		data text NOT NULL,
 		failed_logins smallint(5) unsigned NOT NULL DEFAULT 0,
 		PRIMARY KEY  (id),
 		KEY ts_ms (ts_ms)
-		) " . $wpdb->get_charset_collate()
+		) ' . $wpdb->get_charset_collate()
 	);
 }
 
@@ -140,9 +141,10 @@ function insert_events( array $events, int $ts_ms, int $failed_logins = 0 ): int
 		}
 		array_push( $values, $ts_ms, $json, $values ? 0 : min( 65535, $failed_logins ) );
 	}
-	$rows = implode( ', ', array_fill( 0, count( $events ), '(%d, %s, %d)' ) );
+	$table = table();
+	$rows  = implode( ', ', array_fill( 0, count( $events ), '(%d, %s, %d)' ) );
 	// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders -- $rows only holds placeholders, one group per event.
-	if ( ! $wpdb->query( $wpdb->prepare( 'INSERT INTO ' . table() . " (ts_ms, data, failed_logins) VALUES $rows", $values ) ) ) {
+	if ( ! $wpdb->query( $wpdb->prepare( "INSERT INTO $table (ts_ms, data, failed_logins) VALUES $rows", $values ) ) ) {
 		pause_if_locked();
 		return 0;
 	}
@@ -151,7 +153,7 @@ function insert_events( array $events, int $ts_ms, int $failed_logins = 0 ): int
 
 /** Number of rows to keep. An absurd value (zero, negative, text) would delete everything: it is ignored. */
 function max_rows(): int {
-	$wanted = defined( 'CENTOBS_MAX_ROWS' ) ? CENTOBS_MAX_ROWS : null;
+	$wanted = defined( 'CENTOBS_MAX_ROWS' ) ? constant( 'CENTOBS_MAX_ROWS' ) : null;
 	$wanted = is_int( $wanted ) || is_string( $wanted ) ? filter_var( $wanted, FILTER_VALIDATE_INT ) : false;
 	return false === $wanted || $wanted < 1 ? DEFAULT_MAX_ROWS : min( $wanted, HIGHEST_MAX_ROWS );
 }

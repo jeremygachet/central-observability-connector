@@ -207,10 +207,11 @@ function show_options_form(): void {
 		<span class="description"><?php esc_html_e( 'Everything happens on this site. Only the name of the category is stored, never the address. Nothing is blocked.', 'central-observability-connector' ); ?></span></p>
 	<p><label><input type="checkbox" name="ip_lists" value="1" <?php checked( ip_lists_enabled() ); ?>>
 		<?php esc_html_e( 'Compare visitors\' IP addresses with public lists of malicious addresses', 'central-observability-connector' ); ?></label><br>
-		<span class="description"><?php esc_html_e( 'Once a day, your server downloads these lists from GitHub (raw.githubusercontent.com) and Spamhaus (www.spamhaus.org). Both see the IP address of your server, the time and the name "central-observability-connector". They receive neither your site address nor your visitors\' addresses: the comparison happens here, and the address is then forgotten. Unticking the box deletes the lists.', 'central-observability-connector' ); ?></span></p>
+		<?php // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- a sentence that names the service; nothing is loaded from it here. ?>
+		<span class="description"><?php esc_html_e( 'Once a day, your server downloads these lists from GitHub (raw.githubusercontent.com) and Spamhaus (www.spamhaus.org). Both see the IP address of your server, the time and the name "central-observability-connector". They receive neither your site address nor your visitors\' addresses: the comparison happens here, and the address is then forgotten. By ticking the box, you accept the terms of these lists. Unticking it deletes them.', 'central-observability-connector' ); ?></span></p>
 	<p class="description"><a href="https://github.com/stamparm/ipsum">IPsum</a> ·
 		<a href="https://www.spamhaus.org/drop/">Spamhaus DROP</a>
-		(<a href="https://www.spamhaus.org/drop/terms/"><?php esc_html_e( 'terms', 'central-observability-connector' ); ?></a>)
+		(<a href="https://www.spamhaus.org/blocklists/drop-fair-use-policy/"><?php esc_html_e( 'terms', 'central-observability-connector' ); ?></a>)
 		<?php
 		if ( ! empty( $status['copyright'] ) ) {
 			/* translators: 1: copyright notice of the list, 2: date. */

@@ -154,7 +154,7 @@ function request_method(): string {
 
 /** Milliseconds since PHP received the request. */
 function elapsed_ms(): float {
-	$start = (float) ( $_SERVER['REQUEST_TIME_FLOAT'] ?? microtime( true ) );
+	$start = isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? (float) $_SERVER['REQUEST_TIME_FLOAT'] : microtime( true );
 	return round( max( 0, microtime( true ) - $start ) * 1000, 1 );
 }
 

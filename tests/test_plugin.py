@@ -428,7 +428,9 @@ class IpLists(unittest.TestCase):
             $d = array();
             for ( $i = 0; $i < 8; $i++ ) {
                 set_ip_lists_enabled( false ); set_ip_lists_enabled( true );
-                foreach ( _get_cron_array() as $time => $hooks ) { foreach ( $hooks['centobs_update_ip_lists'] ?? array() as $e ) { if ( $e['schedule'] ) { $d[] = $time - time(); } } }
+                foreach ( _get_cron_array() as $time => $hooks ) {
+                    foreach ( $hooks['centobs_update_ip_lists'] ?? array() as $e ) { if ( $e['schedule'] ) { $d[] = $time - time(); } }
+                }
             }
             echo wp_json_encode( $d );"""))
         self.assertEqual(len(delays), 8)
@@ -483,7 +485,7 @@ class IpLists(unittest.TestCase):
 
     def test_credit_and_date_shown(self):
         page = Browser().log_in("test-admin")(SETTINGS)[2]
-        for text in ("(c) 2026 The Spamhaus Project SLU", "December 27, 2026", "https://www.spamhaus.org/drop/terms/", "IPsum"):
+        for text in ("(c) 2026 The Spamhaus Project SLU", "December 27, 2026", "https://www.spamhaus.org/blocklists/drop-fair-use-policy/", "IPsum"):
             self.assertIn(text, page)
 
 
@@ -660,7 +662,7 @@ class SiteState(unittest.TestCase):
         wp("option", "update", "centobs_last_state", str(int(time.time()) - 7200))
         before = last_id()
         pull(self.token, after=after, stream=stream, limit=1)
-        return [e for e in events(before) if e["event_name"] == "site_state"][0]
+        return next(e for e in events(before) if e["event_name"] == "site_state")
 
     def test_content(self):
         pull(self.token)

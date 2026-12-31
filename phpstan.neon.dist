@@ -1,0 +1,14 @@
+parameters:
+	level: 6
+	paths:
+		- central-observability-connector.php
+		- uninstall.php
+		- includes
+	bootstrapFiles:
+		- phpstan-stubs.php
+	dynamicConstantNames:
+		- CENTOBS_ALLOW_HTTP
+		- WP_CLI
+		- REST_REQUEST
+		- XMLRPC_REQUEST
+		- WP_CACHE

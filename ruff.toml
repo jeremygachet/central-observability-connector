@@ -1,0 +1,18 @@
+target-version = "py312"
+line-length = 160
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+ignore = [
+    "E731",   # Short local functions are clearer as lambdas here.
+    "S105",   # Names that contain "token" are not secrets.
+    "S310",   # The address is checked to be https:// before use.
+]
+
+[lint.per-file-ignores]
+"tests/*" = [
+    "B023", "B905",          # Lambdas are called inside the same loop.
+    "E402", "I001",          # The path to the collector is set first.
+    "PLW1509", "RUF001", "RUF012", "S", "UP031",  # Fixed commands, on a disposable site.
+    "SIM115", "SIM117",
+]

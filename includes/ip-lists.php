@@ -22,6 +22,7 @@ const IPSUM_MAX_ENTRIES = 400000; // Beyond, PHP could run out of memory.
 /** In the order of the file. "minimum": number of entries below which a list is suspect. "bytes": largest size accepted. */
 const IP_LISTS = array(
 	'ipsum' => array(
+		// phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- a list of addresses read by the server if the administrator turns it on, not a script, style or image.
 		'url'     => 'https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt',
 		'minimum' => 10000,
 		'bytes'   => 7 * MB_IN_BYTES,
@@ -167,14 +168,14 @@ function build_ip_lists( array $status ): array {
  * One list, sorted, or null if it has not changed since $etag.
  *
  * @param string                                       $name Key of IP_LISTS.
- * @param array{url: string, minimum: int, bytes: int} $list Entry of IP_LISTS.
+ * @param array{url: string, minimum: int, bytes: int} $source Entry of IP_LISTS.
  * @param string                                       $etag Label of the version already held, or empty.
  * @return array{entries: string[], etag: string, meta: array<string, mixed>}|null
  */
-function download_and_parse( string $name, array $list, string $etag ): ?array {
+function download_and_parse( string $name, array $source, string $etag ): ?array {
 	$file = data_dir() . "/$name.tmp";
 	try {
-		$etag = download_list( $list, $file, $etag );
+		$etag = download_list( $source, $file, $etag );
 		if ( null === $etag ) {
 			return null;
 		}
@@ -222,21 +223,22 @@ function read_ip_list_parts(): ?array {
 /**
  * Writes a list to a file, without following any redirect.
  *
- * @param array{url: string, bytes: int, ...} $list Entry of IP_LISTS.
- * @param string                              $file Where to write it.
- * @param string                              $etag Label of the version already held, or empty.
+ * @param array  $source Entry of IP_LISTS.
+ * @param string $file   Where to write it.
+ * @param string $etag   Label of the version already held, or empty.
+ * @phpstan-param array{url: string, bytes: int, ...} $source
  * @return string|null Label of this version (empty if the source gives none), or null if it has not changed.
  * @throws \DomainException If the download fails or is too large.
  */
-function download_list( array $list, string $file, string $etag ): ?string {
+function download_list( array $source, string $file, string $etag ): ?string {
 	$response = wp_safe_remote_get(
-		$list['url'],
+		$source['url'],
 		array(
 			'timeout'             => 20,
 			'redirection'         => 0,
 			'stream'              => true,
 			'filename'            => $file,
-			'limit_response_size' => $list['bytes'] + 1, // One byte too many gives away a list that was cut.
+			'limit_response_size' => $source['bytes'] + 1, // One byte too many gives away a list that was cut.
 			'user-agent'          => 'central-observability-connector', // WordPress's own contains the site address.
 			'headers'             => '' === $etag ? array() : array( 'If-None-Match' => $etag ),
 		)
@@ -249,7 +251,7 @@ function download_list( array $list, string $file, string $etag ): ?string {
 	if ( 200 !== $code || ! is_file( $file ) ) {
 		throw new \DomainException( 'download_failed' );
 	}
-	if ( filesize( $file ) > $list['bytes'] ) {
+	if ( filesize( $file ) > $source['bytes'] ) {
 		throw new \DomainException( 'too_large' );
 	}
 	$received = wp_remote_retrieve_header( $response, 'etag' );

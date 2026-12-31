@@ -126,6 +126,7 @@ function warn_about_remaining_rows(): void {
 		\WP_CLI::warning( $text );
 		return;
 	}
+	// @phpstan-ignore phpstanWP.hookCallback.filterReturnMissing (wp_die() ends the request)
 	add_filter(
 		'wp_redirect',
 		function () use ( $text ) {

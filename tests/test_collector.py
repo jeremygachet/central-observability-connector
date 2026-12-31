@@ -19,14 +19,14 @@ from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "collector" / "collector.py"
 sys.path.insert(0, str(SCRIPT.parent))
-import collector  # noqa: E402
+import collector
 
 STREAM = "0123456789abcdef"
 TOKEN = "centobs_" + "s" * 43
 
 
 def moment(offset=0):
-    d = datetime.datetime.fromtimestamp(time.time() + offset, datetime.timezone.utc)
+    d = datetime.datetime.fromtimestamp(time.time() + offset, datetime.UTC)
     return d.strftime("%Y-%m-%dT%H:%M:%S.") + "123Z"
 
 

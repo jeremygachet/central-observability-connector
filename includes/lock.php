@@ -41,6 +41,8 @@ function start_pause(): void {
 /**
  * True when nothing must be written. Once the minute is over, the first request extends the pause before it tries:
  * the others carry on, and it alone waits if the lock is still there.
+ *
+ * @phpstan-impure
  */
 function is_paused(): bool {
 	if ( null === Request_State::$paused ) {

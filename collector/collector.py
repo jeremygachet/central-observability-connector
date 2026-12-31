@@ -19,6 +19,7 @@ import datetime
 import fcntl
 import hashlib
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -257,7 +258,7 @@ def pull_page(a, token, state, seconds):
     # Numbers go up, from the last row already read to the new cursor.
     start = state["cursor"] if stream == state["stream"] else 0
     numbers = [start, *(row_number(e) for e in good)]
-    if any(n >= m for n, m in zip(numbers, numbers[1:])) or cursor < numbers[-1]:
+    if any(n >= m for n, m in itertools.pairwise(numbers)) or cursor < numbers[-1]:
         raise Failure("inconsistent row numbers")
     if cursor == start and (more or lines):
         raise Failure("the site does not move forward")

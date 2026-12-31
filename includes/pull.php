@@ -161,7 +161,8 @@ function numbering_went_back( int $last, int $after, int $checkpoint ): bool {
 /**
  * Where to start reading, or null if the table cannot be read.
  *
- * @param \WP_REST_Request<array<string, mixed>> $request Current request.
+ * @param \WP_REST_Request $request Current request.
+ * @phpstan-param \WP_REST_Request<array<string, mixed>> $request
  * @return array{after: int, checkpoint: int, status: array{stream: string, time: int, sent: int, counted: int, dropped: int}}|null
  */
 function starting_point( \WP_REST_Request $request ): ?array {
@@ -254,7 +255,8 @@ function read_page( string $stream, int $after, int $checkpoint, int $limit ): ?
 /**
  * Answers a pull. To be called inside with_short_waits().
  *
- * @param \WP_REST_Request<array<string, mixed>> $request Current request.
+ * @param \WP_REST_Request $request Current request.
+ * @phpstan-param \WP_REST_Request<array<string, mixed>> $request
  * @return \WP_REST_Response|\WP_Error
  */
 function serve_events( \WP_REST_Request $request ) {
