@@ -2243,9 +2243,11 @@ E, true ) as $mail ) {
             fields[field] = {"headers": headers}
         cases = []
         for mail in fields.values():
-            for text in ("User jane.doe unknown", "no mailbox JANE here", "Doe: refused", "Host dupont-martin.example not found", "mx.DUPONT-MARTIN.example. down"):
+            for text in ("User jane.doe unknown", "no mailbox JANE here", "Doe: refused",
+                         "Host dupont-martin.example not found", "mx.DUPONT-MARTIN.example. down"):
                 cases += [(text, mail, "RCPT TO"), (text, mail, "MAIL FROM")]
-        accents = {"headers": ["Cc: =?UTF-8?Q?H=C3=A9l=C3=A8ne?= <c3@three.example>", "Bcc: \u00c9LODIE <d4@four.example>"]}
+        accents = {"headers": ["Cc: =?UTF-8?Q?H=C3=A9l=C3=A8ne?= <c3@three.example>",
+                               "Bcc: \u00c9LODIE <d4@four.example>"]}
         cases += [("User helene unknown", {"headers": ["Cc: H\u00e9l\u00e8ne <c3@three.example>"]}, "RCPT TO"), ("\u00e9lodie refused", accents, "RCPT TO"),
                   ("one@x.example,jane.doe refused", {"to": person}, "RCPT TO"), ("one@x.example(jane.doe) refused", {"to": person}, "RCPT TO"),
                   ("x refused", {"to": [f"a{n}@example.com" for n in range(51)]}, "RCPT TO")]
@@ -2270,7 +2272,8 @@ E, true ) as $mail ) {
         data = json.dumps([text, to, in_mailer])
         return json.loads(php(f"list( $text, $to, $in_mailer ) = json_decode( <<<'E'\n{data}\nE, true );"
                               "foreach ( array( 'PHPMailer', 'Exception' ) as $file ) { require_once ABSPATH . WPINC . \"/PHPMailer/$file.php\"; }"
-                              "if ( $in_mailer ) { $GLOBALS['phpmailer'] = new \\PHPMailer\\PHPMailer\\PHPMailer( true ); $GLOBALS['phpmailer']->addAddress( $in_mailer ); }"
+                              "if ( $in_mailer ) { $GLOBALS['phpmailer'] = new \\PHPMailer\\PHPMailer\\PHPMailer( true );"
+                              "$GLOBALS['phpmailer']->addAddress( $in_mailer ); }"
                               "do_action( 'wp_mail_failed', new \\WP_Error( 'x', $text, array( 'to' => $to ) ) );"
                               "do_action( 'wp_mail_failed', new \\WP_Error( 'x', 'second', array( 'to' => 'b@example.com' ) ) );"
                               "echo wp_json_encode( background_failures( false )['mail_message'] ?? null );"))
