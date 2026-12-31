@@ -11,6 +11,9 @@ defined( 'ABSPATH' ) || exit;
 
 const DEACTIVATION_ATTEMPTS = 5; // Each one waits one second at most for a lock.
 
+// What can say something about people, or surrounds the whole site: off until an administrator ticks the box. Names without "centobs_".
+const EXTRA_OPTIONS = array( 'php_warnings', 'error_messages', 'admin_logins' );
+
 /**
  * Tells why the plugin cannot run, as a short code.
  *
@@ -172,6 +175,9 @@ function install_schema(): bool {
 	// Autoloaded: reading them at the end of a page costs no query.
 	add_option( 'centobs_detect_threats', '1', '', true );
 	add_option( 'centobs_ip_list_enabled', '0', '', true );
+	foreach ( EXTRA_OPTIONS as $name ) {
+		add_option( "centobs_$name", '0', '', true );
+	}
 	schedule_tasks();
 	update_option( 'centobs_schema', (string) DB_SCHEMA, true );
 	return true;

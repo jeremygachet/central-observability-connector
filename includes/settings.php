@@ -27,11 +27,23 @@ function add_settings_link( array $links ): array {
 	return $links;
 }
 
-/** Text offered in Settings > Privacy > Policy Guide. */
+/** Text offered in Settings > Privacy > Policy Guide. It follows the options that concern people. */
 function suggest_privacy_text(): void {
-	$text = '<p class="privacy-policy-tutorial">' . esc_html__( 'Central Observability Connector stores technical measurements in your database: date, kind of page, duration, status code, PHP errors with their file, category of a recognised attack, number of failed logins, versions, name of your theme and, if you turn on the list of malicious addresses, whether the address of the visitor is on it ("malicious" or "suspicious"). It stores no IP address, page address, browser name, user name or cookie. That list is downloaded by your server; visitors\' addresses are not sent to anyone.', 'central-observability-connector' ) . '</p>'
-		. '<strong class="privacy-policy-tutorial">' . esc_html__( 'Suggested text:', 'central-observability-connector' ) . '</strong> '
-		. esc_html__( 'To keep this site working and secure, we record technical measurements about each request: its date, the kind of page, how long it took, whether it failed and whether a login failed. Your IP address and the address you request may be compared, in memory only, with descriptions of known attacks and a list of malicious addresses. They are not stored: only the category of the attack, or the word "malicious" or "suspicious", is. The measurements are deleted from this site after about three days and may be copied to our monitoring system.', 'central-observability-connector' );
+	$about  = array( __( 'Central Observability Connector stores technical measurements in your database: date, kind of page, duration, status code, PHP errors with their file, number of e-mails that could not be sent, name of a server that your site calls and that fails or is slow, name of a scheduled task that fails, category of a recognised attack, number of failed logins, changes to plugins, themes and WordPress, number of administrators, versions, name of your theme and, if you turn on the list of malicious addresses, whether the address of the visitor is on it ("malicious" or "suspicious"). It stores no IP address, page address, browser name, user name or cookie. That list is downloaded by your server; visitors\' addresses are not sent to anyone.', 'central-observability-connector' ) );
+	$policy = array( __( 'To keep this site working and secure, we record technical measurements about each request: its date, the kind of page, how long it took, whether it failed and whether a login failed. Your IP address and the address you request may be compared, in memory only, with descriptions of known attacks and a list of malicious addresses. They are not stored: only the category of the attack, or the word "malicious" or "suspicious", is. The measurements are deleted from this site after about three days and may be copied to our monitoring system.', 'central-observability-connector' ) );
+	if ( records_messages() ) {
+		$about[]  = __( 'You record the text of error messages. What looks personal is masked first, but a message can still contain a name or another personal detail read from your database.', 'central-observability-connector' );
+		$policy[] = __( 'We also record the text of errors. E-mail addresses, IP addresses, links, long numbers and what you typed are masked first, but a name may remain.', 'central-observability-connector' );
+	}
+	if ( '1' === (string) get_option( 'centobs_admin_logins', '0' ) ) {
+		$about[]  = __( 'You record administrator logins: their date and time and, if you use the list of malicious addresses, whether the address is on it. No name is stored. If your site has a single administrator, these dates still say when that person works.', 'central-observability-connector' );
+		$policy[] = __( 'When an administrator logs in, we record the date and time, without the name.', 'central-observability-connector' );
+	}
+	$text = '';
+	foreach ( $about as $paragraph ) {
+		$text .= '<p class="privacy-policy-tutorial">' . esc_html( $paragraph ) . '</p>';
+	}
+	$text .= '<strong class="privacy-policy-tutorial">' . esc_html__( 'Suggested text:', 'central-observability-connector' ) . '</strong> ' . implode( "\n\n", array_map( 'esc_html', $policy ) );
 	wp_add_privacy_policy_content( 'Central Observability Connector', wp_kses_post( wpautop( $text, false ) ) );
 }
 
@@ -69,6 +81,9 @@ function save_options(): void {
 	require_administrator();
 	check_admin_referer( 'centobs_save_options' );
 	update_option( 'centobs_detect_threats', isset( $_POST['detect_threats'] ) ? '1' : '0', true );
+	foreach ( EXTRA_OPTIONS as $name ) {
+		update_option( "centobs_$name", isset( $_POST[ $name ] ) ? '1' : '0', true );
+	}
 	set_ip_list_enabled( isset( $_POST['ip_list'] ) );
 	return_to_settings( 'options' );
 }
@@ -195,19 +210,60 @@ function open_form( string $action ): void {
 	wp_nonce_field( $action );
 }
 
+/**
+ * One checkbox with its explanation.
+ *
+ * @param string $name        Name of the field.
+ * @param bool   $checked     Whether it is ticked.
+ * @param string $label       Label.
+ * @param string $description What it does, and what it reveals.
+ */
+function show_checkbox( string $name, bool $checked, string $label, string $description ): void {
+	printf(
+		'<p><label><input type="checkbox" name="%1$s" value="1" aria-describedby="centobs-%1$s"%2$s> %3$s</label><br><span class="description" id="centobs-%1$s">%4$s</span></p>',
+		esc_attr( $name ),
+		checked( $checked, true, false ),
+		esc_html( $label ),
+		esc_html( $description )
+	);
+}
+
 /** Form "Options". */
 function show_options_form(): void {
 	open_form( 'centobs_save_options' );
-	?>
-	<p><label><input type="checkbox" name="detect_threats" value="1" <?php checked( '0' !== (string) get_option( 'centobs_detect_threats', '1' ) ); ?>>
-		<?php esc_html_e( 'Recognise known attacks in the requested address', 'central-observability-connector' ); ?></label><br>
-		<span class="description"><?php esc_html_e( 'Everything happens on this site. Only the name of the category is stored, never the address. Nothing is blocked.', 'central-observability-connector' ); ?></span></p>
-	<p><label><input type="checkbox" name="ip_list" value="1" <?php checked( ip_list_enabled() ); ?>>
-		<?php esc_html_e( 'Compare visitors\' IP addresses with a public list of malicious addresses', 'central-observability-connector' ); ?></label><br>
-		<?php // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- a sentence that names the service; nothing is loaded from it here. ?>
-		<span class="description"><?php esc_html_e( 'Once a day, your server downloads the IPsum list from GitHub (raw.githubusercontent.com). GitHub sees the IP address of your server, the time and the name "central-observability-connector". It receives neither your site address nor your visitors\' addresses: the comparison happens here, and the address is then forgotten. Unticking the box deletes the list.', 'central-observability-connector' ); ?></span></p>
-	<p class="description"><a href="https://github.com/stamparm/ipsum">IPsum</a></p>
-	<?php
+	show_checkbox(
+		'detect_threats',
+		'0' !== (string) get_option( 'centobs_detect_threats', '1' ),
+		__( 'Recognise known attacks in the requested address', 'central-observability-connector' ),
+		__( 'Everything happens on this site. Only the name of the category is stored, never the address. Nothing is blocked.', 'central-observability-connector' )
+	);
+	show_checkbox(
+		'ip_list',
+		ip_list_enabled(),
+		__( 'Compare visitors\' IP addresses with a public list of malicious addresses', 'central-observability-connector' ),
+		// phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- a sentence that names the service; nothing is loaded from it here.
+		__( 'Once a day, your server downloads the IPsum list from GitHub (raw.githubusercontent.com). GitHub sees the IP address of your server, the time and the name "central-observability-connector". It receives neither your site address nor your visitors\' addresses: the comparison happens here, and the address is then forgotten. Unticking the box deletes the list.', 'central-observability-connector' )
+	);
+	echo '<p class="description"><a href="https://github.com/stamparm/ipsum">IPsum</a></p>';
+	show_checkbox(
+		'php_warnings',
+		'1' === (string) get_option( 'centobs_php_warnings', '0' ),
+		__( 'Count PHP warnings', 'central-observability-connector' ),
+		__( 'For each request: how many, and the file and line of the first one. Notices and deprecations are not counted. Only if no other plugin handles PHP errors before this one: otherwise nothing is counted, so as not to disturb it.', 'central-observability-connector' )
+	);
+	show_checkbox(
+		'error_messages',
+		records_messages(),
+		__( 'Record the text of error messages', 'central-observability-connector' ),
+		// Must say what mask_message() really does: see "Known limits" in tests/message-cases.php.
+		__( 'The text of fatal errors, of the first e-mail that could not be sent and, if you count them, of the first PHP warning. These are masked first: e-mail and IP addresses, links, file paths, quoted text, long codes, numbers of four digits or more, and the words that the visitor sent. This cannot be guaranteed: a message can still contain a name or a postal address read from your database, for example "Customer Smith not found". Turn it on only if your privacy policy allows it. Messages are deleted from this site after about three days, and stay in your monitoring system as long as you decide. Unticking the box stops new ones; those already stored follow the same delay.', 'central-observability-connector' )
+	);
+	show_checkbox(
+		'admin_logins',
+		'1' === (string) get_option( 'centobs_admin_logins', '0' ),
+		__( 'Record administrator logins', 'central-observability-connector' ),
+		__( 'The date and time of each login and, if you use the list of malicious addresses, whether the address is on it. Never the name or the address. If your site has a single administrator, this still shows when that person works.', 'central-observability-connector' )
+	);
 	submit_button( __( 'Save options', 'central-observability-connector' ) );
 	echo '</form>';
 }
@@ -236,7 +292,7 @@ function show_settings_page(): void {
 	}
 	echo '<div class="wrap"><h1>Central Observability Connector</h1>';
 	show_settings_notices();
-	echo '<p>' . esc_html__( 'This plugin records how long pages take, errors and the state of the site. It stores no page address, search, IP address, name or e-mail.', 'central-observability-connector' ) . '</p>';
+	echo '<p>' . esc_html__( 'This plugin records how long pages take, errors and the state of the site. By default, it stores no page address, search, IP address, name or e-mail.', 'central-observability-connector' ) . '</p>';
 	echo '<h2>' . esc_html__( 'Status', 'central-observability-connector' ) . '</h2>';
 	show_status();
 	echo '<h2>' . esc_html__( 'Options', 'central-observability-connector' ) . '</h2>';

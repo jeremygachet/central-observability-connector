@@ -39,47 +39,47 @@ msgstr "Jeremy Gachet"
 msgid "https://github.com/jeremygachet"
 msgstr "https://github.com/jeremygachet"
 
-#: includes/environment.php:51
+#: includes/environment.php:54
 msgid "Multisite is not supported."
 msgstr "Le multisite n'est pas pris en charge."
 
-#: includes/environment.php:53
+#: includes/environment.php:56
 msgid "A 64-bit version of PHP is required."
 msgstr "Une version 64 bits de PHP est nécessaire."
 
-#: includes/environment.php:55
+#: includes/environment.php:58
 msgid "Another plugin or the wp-content/db.php file replaces the usual database access."
 msgstr "Une autre extension ou le fichier wp-content/db.php remplace l'accès habituel à la base de données."
 
-#: includes/environment.php:57
+#: includes/environment.php:60
 msgid "A MySQL or MariaDB database opened with mysqli is required."
 msgstr "Une base MySQL ou MariaDB ouverte avec mysqli est nécessaire."
 
-#: includes/environment.php:70
+#: includes/environment.php:73
 msgid "Central Observability Connector is stopped and records nothing."
 msgstr "Central Observability Connector est en arrêt et n'enregistre rien."
 
-#: includes/environment.php:72
+#: includes/environment.php:75
 msgid "Undo that change, or deactivate the plugin."
 msgstr "Annulez ce changement, ou désactivez l'extension."
 
-#: includes/environment.php:89
+#: includes/environment.php:92
 msgid "Central Observability Connector cannot be activated here."
 msgstr "Central Observability Connector ne peut pas être activée ici."
 
-#: includes/environment.php:129
+#: includes/environment.php:132
 msgid "Central Observability Connector is deactivated, but its table is locked, probably by a backup, and could not be emptied. Its measurements stay in the database until you activate the plugin again, or delete it."
 msgstr "Central Observability Connector est désactivée, mais sa table est verrouillée, sans doute par une sauvegarde, et n'a pas pu être vidée. Ses mesures restent dans la base jusqu'à ce que vous réactiviez l'extension ou la supprimiez."
 
-#: includes/environment.php:142
+#: includes/environment.php:145
 msgid "Measurements not deleted"
 msgstr "Mesures non effacées"
 
-#: includes/environment.php:146
+#: includes/environment.php:149
 msgid "Back to the plugins"
 msgstr "Retour aux extensions"
 
-#: includes/pull.php:95
+#: includesull.php:96
 msgid "The table is missing or locked."
 msgstr "La table est absente ou verrouillée."
 
@@ -91,196 +91,188 @@ msgstr "Observabilité"
 msgid "Settings"
 msgstr "Réglages"
 
-#: includes/settings.php:33
+#: includes/settings.php:46
 msgid "Suggested text:"
 msgstr "Texte suggéré :"
 
-#: includes/settings.php:41
+#: includes/settings.php:53
 msgid "Only administrators can do this."
 msgstr "Seuls les administrateurs peuvent faire cela."
 
-#: includes/settings.php:111
+#: includes/settings.php:126
 msgid "download failed"
 msgstr "téléchargement impossible"
 
-#: includes/settings.php:112
+#: includes/settings.php:127
 msgid "list too large"
 msgstr "liste trop grosse"
 
-#: includes/settings.php:113
+#: includes/settings.php:128
 msgid "list unusually short"
 msgstr "liste anormalement courte"
 
-#: includes/settings.php:114
+#: includes/settings.php:129
 msgid "unexpected content"
 msgstr "contenu inattendu"
 
-#: includes/settings.php:115
+#: includes/settings.php:130
 msgid "the uploads folder is not writable"
 msgstr "le dossier des envois n'est pas inscriptible"
 
-#: includes/settings.php:117
+#: includes/settings.php:132
 msgid "unexpected error"
 msgstr "erreur inattendue"
 
-#: includes/settings.php:127
+#: includes/settings.php:142
 msgid "Off"
 msgstr "Désactivées"
 
-#: includes/settings.php:130
+#: includes/settings.php:145
 msgid "Not downloaded yet."
 msgstr "Pas encore téléchargées."
 
 #. translators: %s: date and time.
-#: includes/settings.php:132
+#: includes/settings.php:147
 #, php-format
 msgid "Updated on %s."
 msgstr "Mises à jour le %s."
 
 #. translators: %s: reason, for example "download failed".
-#: includes/settings.php:135
+#: includes/settings.php:150
 #, php-format
 msgid "The last attempt was refused (%s)."
 msgstr "Le dernier essai a été refusé (%s)."
 
-#: includes/settings.php:143
+#: includes/settings.php:158
 msgid "Fingerprint saved. The collector can now pull the measurements."
 msgstr "Empreinte enregistrée. Le collecteur peut maintenant relever les mesures."
 
-#: includes/settings.php:144
+#: includes/settings.php:159
 msgid "This is not a fingerprint. Copy the 64 characters (digits and letters a to f) shown by the collector."
 msgstr "Ce n'est pas une empreinte. Copiez les 64 caractères (chiffres et lettres de a à f) affichés par le collecteur."
 
-#: includes/settings.php:145
+#: includes/settings.php:160
 msgid "Options saved."
 msgstr "Options enregistrées."
 
-#: includes/settings.php:146
+#: includes/settings.php:161
 msgid "Access revoked. Nobody can pull the measurements any more."
 msgstr "Accès coupé. Plus personne ne peut relever les mesures."
 
-#: includes/settings.php:151
+#: includes/settings.php:166
 msgid "WordPress does not see this page as HTTPS, so every pull is refused. If the site is behind a proxy, see \"HTTPS behind a proxy\" in the FAQ of the plugin."
 msgstr "WordPress ne voit pas cette page en HTTPS : tout relevé est donc refusé. Si le site est derrière un relais, voyez « HTTPS behind a proxy » dans la FAQ de l'extension."
 
-#: includes/settings.php:163
+#: includes/settings.php:178
 msgid "The table is missing or damaged: nothing is recorded. Deactivate the plugin, then activate it again."
 msgstr "La table est absente ou abîmée : rien n'est enregistré. Désactivez l'extension, puis réactivez-la."
 
 #. translators: %s: name of a cache plugin, or "other".
-#: includes/settings.php:168
+#: includes/settings.php:183
 msgid "None detected"
 msgstr "Aucun détecté"
 
 #. translators: %s: name of a cache plugin, or "other".
-#: includes/settings.php:168
+#: includes/settings.php:183
 #, php-format
 msgid "%s: pages served by this cache are not recorded"
 msgstr "%s : les pages servies par ce cache ne sont pas enregistrées"
 
-#: includes/settings.php:170
+#: includes/settings.php:185
 msgid "Collector access"
 msgstr "Accès du collecteur"
 
-#: includes/settings.php:170
+#: includes/settings.php:185
 msgid "Authorised"
 msgstr "Autorisé"
 
-#: includes/settings.php:170
+#: includes/settings.php:185
 msgid "Not authorised yet"
 msgstr "Pas encore autorisé"
 
-#: includes/settings.php:171
+#: includes/settings.php:186
 msgid "Last pull"
 msgstr "Dernier relevé"
 
-#: includes/settings.php:171
+#: includes/settings.php:186
 msgid "Never"
 msgstr "Jamais"
 
-#: includes/settings.php:172
+#: includes/settings.php:187
 msgid "Events stored"
 msgstr "Événements enregistrés"
 
-#: includes/settings.php:172
+#: includes/settings.php:187
 msgid "Table busy, try again in a moment"
 msgstr "Table occupée, réessayez dans un instant"
 
-#: includes/settings.php:174
+#: includes/settings.php:189
 msgid "Deletion"
 msgstr "Effacement"
 
 #. translators: 1: number of days, 2: number of rows.
-#: includes/settings.php:176
+#: includes/settings.php:191
 #, php-format
 msgid "At the first cleanup after %1$d days, or beyond %2$s rows"
 msgstr "Au premier ménage après %1$d jours, ou au-delà de %2$s lignes"
 
-#: includes/settings.php:179
+#: includes/settings.php:194
 msgid "Page cache"
 msgstr "Cache de pages"
 
-#: includes/settings.php:203
+#: includes/settings.php:237
 msgid "Recognise known attacks in the requested address"
 msgstr "Reconnaître les attaques connues dans l'adresse demandée"
 
-#: includes/settings.php:204
+#: includes/settings.php:238
 msgid "Everything happens on this site. Only the name of the category is stored, never the address. Nothing is blocked."
 msgstr "Tout se passe sur ce site. Seul le nom de la catégorie est gardé, jamais l'adresse. Rien n'est bloqué."
 
-#: includes/settings.php:211
+#: includes/settings.php:267
 msgid "Save options"
 msgstr "Enregistrer les options"
 
-#: includes/settings.php:219
+#: includes/settings.php:275
 msgid "Paste the fingerprint shown by \"collector.py --new-token\". It is not a secret: it lets the site recognise the token, not find it."
 msgstr "Collez l'empreinte affichée par « collector.py --new-token ». Ce n'est pas un secret : elle permet au site de reconnaître le jeton, pas de le retrouver."
 
-#: includes/settings.php:220
+#: includes/settings.php:276
 msgid "Fingerprint (64 characters)"
 msgstr "Empreinte (64 caractères)"
 
-#: includes/settings.php:223
+#: includes/settings.php:279
 msgid "Save"
 msgstr "Enregistrer"
 
-#: includes/settings.php:227
+#: includes/settings.php:283
 msgid "Revoke access"
 msgstr "Couper l'accès"
 
-#: includes/settings.php:239
-msgid "This plugin records how long pages take, errors and the state of the site. It stores no page address, search, IP address, name or e-mail."
-msgstr "Cette extension mesure la durée des pages, les erreurs et l'état du site. Elle ne garde ni adresse de page, ni recherche, ni adresse IP, ni nom, ni e-mail."
-
-#: includes/settings.php:240
+#: includes/settings.php:296
 msgid "Status"
 msgstr "État"
 
-#: includes/settings.php:242
+#: includes/settings.php:298
 msgid "Options"
 msgstr "Options"
 
-#: includes/settings.php:244
+#: includes/settings.php:300
 msgid "Collector"
 msgstr "Collecteur"
 
-#: includes/settings.php:32
-msgid "Central Observability Connector stores technical measurements in your database: date, kind of page, duration, status code, PHP errors with their file, category of a recognised attack, number of failed logins, versions, name of your theme and, if you turn on the list of malicious addresses, whether the address of the visitor is on it (\"malicious\" or \"suspicious\"). It stores no IP address, page address, browser name, user name or cookie. That list is downloaded by your server; visitors' addresses are not sent to anyone."
-msgstr "Central Observability Connector enregistre des mesures techniques dans votre base de données : date, type de page, durée, code de réponse, erreurs PHP avec leur fichier, catégorie d'une attaque reconnue, nombre de connexions ratées, versions, nom de votre thème et, si vous activez la liste d'adresses malveillantes, si l'adresse du visiteur y figure (« malicious » ou « suspicious »). Elle n'enregistre ni adresse IP, ni adresse de page, ni nom de navigateur, ni nom d'utilisateur, ni cookie. Cette liste est téléchargée par votre serveur ; les adresses des visiteurs ne sont envoyées à personne."
-
-#: includes/settings.php:34
+#: includes/settings.php:33
 msgid "To keep this site working and secure, we record technical measurements about each request: its date, the kind of page, how long it took, whether it failed and whether a login failed. Your IP address and the address you request may be compared, in memory only, with descriptions of known attacks and a list of malicious addresses. They are not stored: only the category of the attack, or the word \"malicious\" or \"suspicious\", is. The measurements are deleted from this site after about three days and may be copied to our monitoring system."
 msgstr "Pour assurer le fonctionnement et la sécurité de ce site, nous enregistrons des mesures techniques sur chaque requête : sa date, le type de page, sa durée, si elle a échoué et si une connexion a été refusée. Votre adresse IP et l'adresse demandée peuvent être comparées, en mémoire seulement, à des descriptions d'attaques connues et à une liste d'adresses malveillantes. Elles ne sont pas enregistrées : seuls le sont la catégorie de l'attaque, ou le mot « malicious » ou « suspicious ». Les mesures sont effacées de ce site après environ trois jours et peuvent être copiées dans notre outil de supervision."
 
-#: includes/settings.php:178
+#: includes/settings.php:193
 msgid "List of malicious addresses"
 msgstr "Liste d'adresses malveillantes"
 
-#: includes/settings.php:206
+#: includes/settings.php:243
 msgid "Compare visitors' IP addresses with a public list of malicious addresses"
 msgstr "Comparer l'adresse IP des visiteurs à une liste publique d'adresses malveillantes"
 
-#: includes/settings.php:208
+#: includes/settings.php:245
 msgid "Once a day, your server downloads the IPsum list from GitHub (raw.githubusercontent.com). GitHub sees the IP address of your server, the time and the name \"central-observability-connector\". It receives neither your site address nor your visitors' addresses: the comparison happens here, and the address is then forgotten. Unticking the box deletes the list."
 msgstr "Une fois par jour, votre serveur télécharge la liste IPsum depuis GitHub (raw.githubusercontent.com). GitHub voit l'adresse IP de votre serveur, l'heure et le nom « central-observability-connector ». Il ne reçoit ni l'adresse de votre site, ni celles de vos visiteurs : la comparaison se fait ici, et l'adresse est ensuite oubliée. Décocher la case efface la liste."
 
@@ -291,3 +283,51 @@ msgstr "La table de Central Observability Connector est verrouillée, sans doute
 #: uninstall.php:31
 msgid "The table of Central Observability Connector could not be emptied. Nothing was deleted."
 msgstr "La table de Central Observability Connector n'a pas pu être vidée. Rien n'a été supprimé."
+
+#: includes/settings.php:32
+msgid "Central Observability Connector stores technical measurements in your database: date, kind of page, duration, status code, PHP errors with their file, number of e-mails that could not be sent, name of a server that your site calls and that fails or is slow, name of a scheduled task that fails, category of a recognised attack, number of failed logins, changes to plugins, themes and WordPress, number of administrators, versions, name of your theme and, if you turn on the list of malicious addresses, whether the address of the visitor is on it (\"malicious\" or \"suspicious\"). It stores no IP address, page address, browser name, user name or cookie. That list is downloaded by your server; visitors' addresses are not sent to anyone."
+msgstr "Central Observability Connector enregistre des mesures techniques dans votre base de données : date, type de page, durée, code de réponse, erreurs PHP avec leur fichier, nombre d'e-mails qui n'ont pas pu partir, nom d'un serveur que votre site appelle et qui échoue ou tarde, nom d'une tâche planifiée qui échoue, catégorie d'une attaque reconnue, nombre de connexions ratées, changements d'extensions, de thèmes et de WordPress, nombre d'administrateurs, versions, nom de votre thème et, si vous activez la liste d'adresses malveillantes, si l'adresse du visiteur y figure (« malicious » ou « suspicious »). Elle n'enregistre ni adresse IP, ni adresse de page, ni nom de navigateur, ni nom d'utilisateur, ni cookie. Cette liste est téléchargée par votre serveur ; les adresses des visiteurs ne sont envoyées à personne."
+
+#: includes/settings.php:35
+msgid "You record the text of error messages. What looks personal is masked first, but a message can still contain a name or another personal detail read from your database."
+msgstr "Vous enregistrez le texte des messages d'erreur. Ce qui semble personnel est d'abord masqué, mais un message peut encore contenir un nom ou un autre détail personnel lu dans votre base de données."
+
+#: includes/settings.php:36
+msgid "We also record the text of errors. E-mail addresses, IP addresses, links, long numbers and what you typed are masked first, but a name may remain."
+msgstr "Nous enregistrons aussi le texte des erreurs. Les adresses e-mail, les adresses IP, les liens, les longs nombres et ce que vous avez saisi sont d'abord masqués, mais un nom peut rester."
+
+#: includes/settings.php:39
+msgid "You record administrator logins: their date and time and, if you use the list of malicious addresses, whether the address is on it. No name is stored. If your site has a single administrator, these dates still say when that person works."
+msgstr "Vous enregistrez les connexions des administrateurs : leur date, leur heure et, si vous utilisez la liste d'adresses malveillantes, si l'adresse y figure. Aucun nom n'est enregistré. Si votre site n'a qu'un administrateur, ces dates disent quand même quand cette personne travaille."
+
+#: includes/settings.php:40
+msgid "When an administrator logs in, we record the date and time, without the name."
+msgstr "Quand un administrateur se connecte, nous enregistrons la date et l'heure, sans son nom."
+
+#: includes/settings.php:251
+msgid "Count PHP warnings"
+msgstr "Compter les avertissements PHP"
+
+#: includes/settings.php:252
+msgid "For each request: how many, and the file and line of the first one. Notices and deprecations are not counted. Only if no other plugin handles PHP errors before this one: otherwise nothing is counted, so as not to disturb it."
+msgstr "Pour chaque requête : leur nombre, et le fichier et la ligne du premier. Les notices et les fonctions obsolètes ne sont pas comptées. Seulement si aucune autre extension ne gère les erreurs PHP avant celle-ci : sinon, rien n'est compté, pour ne pas la gêner."
+
+#: includes/settings.php:257
+msgid "Record the text of error messages"
+msgstr "Enregistrer le texte des messages d'erreur"
+
+#: includes/settings.php:259
+msgid "The text of fatal errors, of the first e-mail that could not be sent and, if you count them, of the first PHP warning. These are masked first: e-mail and IP addresses, links, file paths, quoted text, long codes, numbers of four digits or more, and the words that the visitor sent. This cannot be guaranteed: a message can still contain a name or a postal address read from your database, for example \"Customer Smith not found\". Turn it on only if your privacy policy allows it. Messages are deleted from this site after about three days, and stay in your monitoring system as long as you decide. Unticking the box stops new ones; those already stored follow the same delay."
+msgstr "Le texte des erreurs fatales, du premier e-mail qui n'a pas pu partir et, si vous les comptez, du premier avertissement PHP. Sont d'abord masqués : les adresses e-mail et IP, les liens, les chemins de fichiers, le texte entre guillemets, les longs codes, les nombres de quatre chiffres ou plus et les mots envoyés par le visiteur. Ce n'est pas une garantie : un message peut encore contenir un nom ou une adresse postale lus dans votre base de données, par exemple « Client Martin introuvable ». N'activez cette option que si votre politique de confidentialité le permet. Les messages sont effacés de ce site après environ trois jours, et restent dans votre outil de supervision aussi longtemps que vous le décidez. Décocher la case arrête les nouveaux ; ceux qui sont déjà enregistrés suivent le même délai."
+
+#: includes/settings.php:264
+msgid "Record administrator logins"
+msgstr "Enregistrer les connexions des administrateurs"
+
+#: includes/settings.php:265
+msgid "The date and time of each login and, if you use the list of malicious addresses, whether the address is on it. Never the name or the address. If your site has a single administrator, this still shows when that person works."
+msgstr "La date et l'heure de chaque connexion et, si vous utilisez la liste d'adresses malveillantes, si l'adresse y figure. Jamais le nom ni l'adresse. Si votre site n'a qu'un administrateur, cela montre quand même quand cette personne travaille."
+
+#: includes/settings.php:295
+msgid "This plugin records how long pages take, errors and the state of the site. By default, it stores no page address, search, IP address, name or e-mail."
+msgstr "Cette extension mesure la durée des pages, les erreurs et l'état du site. Par défaut, elle n'enregistre ni adresse de page, ni recherche, ni adresse IP, ni nom, ni e-mail."

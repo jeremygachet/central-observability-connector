@@ -28,7 +28,7 @@ defined( 'ABSPATH' ) || exit;
 
 const VERSION          = '0.1.0';
 const EVENT_SCHEMA     = 1; // Version of docs/event-format.md, sent in every event.
-const DB_SCHEMA        = 1; // Increase when the table or the default options change.
+const DB_SCHEMA        = 2; // Increase when the table or the default options change.
 const RETENTION_DAYS   = 3;
 const DEFAULT_MAX_ROWS = 50000; // About 13 MB. Change with CENTOBS_MAX_ROWS in wp-config.php.
 

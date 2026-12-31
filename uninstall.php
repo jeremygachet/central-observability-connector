@@ -35,7 +35,7 @@ defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 	$wpdb->query( 'SET SESSION lock_wait_timeout = DEFAULT, SESSION innodb_lock_wait_timeout = DEFAULT' );
 	$wpdb->suppress_errors( $suppressed );
 	// phpcs:enable WordPress.DB.DirectDatabaseQuery
-	foreach ( array( 'fingerprint', 'stream', 'schema', 'detect_threats', 'last_pull', 'last_state', 'ip_list', 'ip_list_enabled', 'ip_list_file', 'purge_pending' ) as $name ) {
+	foreach ( array( 'fingerprint', 'stream', 'schema', 'detect_threats', 'last_pull', 'last_state', 'ip_list', 'ip_list_enabled', 'ip_list_file', 'purge_pending', 'php_warnings', 'error_messages', 'admin_logins' ) as $name ) {
 		delete_option( "centobs_$name" );
 	}
 	wp_clear_scheduled_hook( 'centobs_update_ip_list' );
