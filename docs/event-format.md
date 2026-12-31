@@ -9,11 +9,23 @@ One JSON object per line, UTF-8. Every event has:
 | `event_id` | text | `<stream>-<number>`: 16 hexadecimal digits, a dash, the row number |
 | `schema_version` | integer | Version of this document |
 | `@timestamp` | text | End of the request, UTC, `2026-01-31T12:34:56.789Z` |
-| `event_name` | text | `request`, `login_failed` or `site_state` |
+| `event_name` | text | `request`, `login_failed`, `site_state`, `site_change` or `admin_login` |
 | `site` | text | Value of `--site`, **added by the collector** |
 
 To tell events apart, use **`site` and `event_id` together**. The site chooses `event_id`: alone, it would let one hacked site
 overwrite the events of another.
+
+A field is either present with a value of the given form, or absent: never `null`. The bundled collector discards a whole event
+when a field has a wrong form, and a line above 4096 bytes. Some fields are only **removed**, the event being kept: they are marked
+"removed if invalid". `tests/sample-events.json` holds a complete and a minimal example of each event, as the site sends them.
+
+Three kinds of text are used below:
+
+- **file**: path relative to `wp-content` or WordPress, ending in `.php`, 201 characters and `.php` at most, without `..`; or `other`
+  (also for `cache`, `tmp` and `uploads` folders), or `outside`.
+- **message**: the text of an error, masked by the plugin, only if the option for messages is on. 1 to 300 characters, on one line,
+  removed if invalid: also when it holds a control character, a lone surrogate, an e-mail address, a link or an IPv4 address.
+- **version**: 40 characters at most, letters, digits, `_ . + ~ -`.
 
 ## `request`: one request handled by PHP
 
@@ -22,16 +34,34 @@ overwrite the events of another.
 | `method` | text | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `CLI` (none given), `OTHER` |
 | `route` | text | See below |
 | `status` | integer | Response code, 0 if unknown |
-| `duration_ms` | number | Since PHP received the request |
-| `db_queries` | integer | Queries counted by WordPress |
-| `memory_peak_mb` | number | Peak memory of PHP |
+| `duration_ms` | number | Since PHP received the request, 86,400,000 at most |
+| `db_queries` | integer | Queries counted by WordPress, 10,000,000 at most |
+| `memory_peak_mb` | number | Peak memory of PHP, 1,000,000 at most |
 | `fatal` | boolean | PHP stopped on an error |
 | `fatal_type` | text | Only if `fatal`: `E_ERROR`, `E_PARSE`… |
 | `fatal_class` | text | Only if `fatal` and certain: class of the exception. Absent when the exception has a previous one |
-| `fatal_file` | text | Only if `fatal`: file relative to `wp-content` or WordPress, `other` (also for `cache`, `tmp` and `uploads` folders) or `outside` |
-| `fatal_line` | integer | Only if `fatal` |
+| `fatal_file` | file | Only if `fatal` |
+| `fatal_line` | integer | Only if `fatal`, 10,000,000 at most |
+| `fatal_message` | message | Only if `fatal` |
+| `fatal_stack` | list of texts | Only if `fatal`: 1 to 10 frames, innermost first, each `<file>(<line>)`, for example `plugins/a/b.php(12)`; no `other`, no `outside`, no function, no argument |
 | `threat` | text | Only if an attack is recognised: `sql_injection`, `code_injection`, `path_traversal`, `xss`, `webshell`, `jndi`, `enumeration`, `scanner` |
 | `ip_reputation` | text | Only if the address is listed: `malicious` (IPsum score of 3 or more) or `suspicious` (score 1 or 2) |
+| `warnings` | integer | PHP warnings not silenced with `@`, only if their option is on; 10,000,000 at most |
+| `warning_type` | text | Of the first warning: `E_WARNING` or `E_USER_WARNING` |
+| `warning_file` | file | Of the first warning |
+| `warning_line` | integer | Of the first warning, 10,000,000 at most |
+| `warning_message` | message | Of the first warning |
+| `http_calls` | integer | Blocking outgoing HTTP calls, 1,000,000 at most |
+| `http_calls_failed` | integer | Of these, failed or answered with 400 or more; 1,000,000 at most |
+| `http_calls_ms` | number | Time spent in these calls, 86,400,000 at most |
+| `http_call_host` | text | Host of the worst call (a failure first, then the slowest), only if it failed or took 1 second or more. Lower case, 253 characters at most; labels of `a-z 0-9 _ -` or `{redacted}`; `ip` for an IP address; `{request}` for a host sent by the visitor. Removed if invalid |
+| `http_call_ms` | number | Duration of that call, 86,400,000 at most |
+| `http_call_error` | text | If that call failed: `timeout`, `dns`, `connect`, `tls`, `blocked`, `other`, or the status code from 400 (`"503"`) |
+| `mail_failures` | integer | E-mails that WordPress could not hand over, 1,000,000 at most |
+| `mail_message` | message | Of the first failed e-mail |
+| `cron_hook` | text | Scheduled task running at a fatal error, or that failed to be rescheduled. 80 characters of `A-Z a-z 0-9 _ . / -` and `{redacted}` at most, or `other`. Removed if invalid |
+| `cron_errors` | integer | Scheduled tasks that could not be rescheduled or removed, 1,000,000 at most |
+| `db_ms` | number | Time in the database, only if the site already sets `SAVEQUERIES`; 86,400,000 at most |
 
 `route` is one of: `front`, `page`, `page:<post type>`, `archive`, `search`, `feed`, `sitemap`, `robots`, `favicon`, `404`, `login`,
 `admin`, `ajax`, `cron`, `xmlrpc`, `other`, `rest:<model>`, `rest:/<namespace>/{...}` (path hidden), `rest:unknown` (no such route).
@@ -39,13 +69,20 @@ overwrite the events of another.
 
 ## `login_failed`: failed login, in addition to the `request` event
 
-`route`, `attempts` (integer), and `ip_reputation` if the address is listed. The name that was tried is never kept.
+| Field | Type | Content |
+|---|---|---|
+| `route` | text | As for `request` |
+| `attempts` | integer | 65,535 at most |
+| `ip_reputation` | text | Only if the address is listed |
+
+The name that was tried is never kept.
 
 ## `site_state`: at most once an hour, during a pull
 
 | Field | Type | Content |
 |---|---|---|
-| `wp_version`, `php_version`, `theme`, `theme_version` | text | `theme` is the name of its folder |
+| `wp_version`, `php_version`, `theme_version` | version | |
+| `theme` | text | Name of its folder, 60 characters of `a-z 0-9 _ -` at most |
 | `plugins_active`, `plugins_installed` | integer | |
 | `updates_core` (0 or 1), `updates_plugins`, `updates_themes` | integer | Pending updates known to WordPress |
 | `failed_logins` | integer | Over the period |
@@ -55,10 +92,32 @@ overwrite the events of another.
 | `buffer_rows` | integer | Rows waiting in the site |
 | `buffer_dropped` | integer | Events deleted before they were pulled, since the previous state. An estimate based on row numbers |
 | `ip_list_age_h` | integer | Only if the list was downloaded: age in hours |
+| `administrators` | integer | Accounts with the `administrator` role, read from the database |
+| `plugin_version` | version | Version of this plugin |
+
+## `site_change`: something was changed on the site
+
+Never who did it. 20 per request at most.
+
+| Field | Type | Content |
+|---|---|---|
+| `change` | text | `administrator_added`, `plugin_activated`, `plugin_deactivated`, `plugin_installed`, `plugin_updated`, `plugin_deleted`, `theme_switched`, `theme_installed`, `theme_updated`, `theme_deleted`, `core_updated` or `file_editor_used` (a save was asked for in the file editor) |
+| `component` | text | Folder of the plugin or theme, or file name of a plugin without a folder. 100 characters of `A-Z a-z 0-9 _ . -` at most, not starting with a dot. Removed if invalid |
+| `outcome` | text | `ok` or `failed`, absent when unknown |
+
+## `admin_login`: an administrator logged in
+
+Only if its option is on. No name, number or address.
+
+| Field | Type | Content |
+|---|---|---|
+| `route` | text | As for `request` |
+| `ip_reputation` | text | Only if the address is listed |
 
 ## Changes
 
-New optional fields may appear without a new version: ignore those you do not know. The bundled collector removes them.
+New optional fields and new event names may appear without a new version: ignore those you do not know. The bundled collector
+removes such fields and discards such events, so update it before the plugin.
 Renaming or removing a field, or changing its meaning, increases `schema_version`.
 
 ## Pull protocol
