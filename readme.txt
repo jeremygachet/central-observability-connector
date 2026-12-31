@@ -4,11 +4,11 @@ Tags: monitoring, observability, performance, security, logs
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.1.0
+Stable tag: 0.2.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Records durations, errors and site state without personal data, for a collector you run to pull into your own monitoring stack.
+Records durations, errors and site state, without personal data by default, for a collector you run to pull into your own monitoring stack.
 
 == Description ==
 

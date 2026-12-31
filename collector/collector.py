@@ -37,7 +37,7 @@ import urllib.parse
 import urllib.request
 
 NAME = "central-observability-connector"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 ROUTE = f"/{NAME}/v1/events"
 # The second address is for sites that use plain permalinks. Such a site answers the first one with a 404, a redirect or its home page.
 PATHS = (f"/wp-json{ROUTE}?", f"/?rest_route={ROUTE}&")
