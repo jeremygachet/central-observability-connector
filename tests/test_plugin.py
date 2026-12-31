@@ -406,6 +406,9 @@ function test_previous( ...$error ) {
 	if ( 'twice' === $mode && isset( $GLOBALS['test_old'] ) && 'test_previous' !== $GLOBALS['test_old'] ) {
 		return $GLOBALS['test_old']( ...$error );
 	}
+	if ( 'exit' === $mode && ! did_action( 'shutdown' ) ) {
+		exit;
+	}
 	if ( 'warns' === $mode ) {
 		trigger_error( 'from the handler', E_USER_WARNING );
 	}
@@ -420,6 +423,12 @@ class Test_Private_Handler {
 	}
 }
 if ( isset( $_GET['test_previous_handler'] ) ) {
+	if ( 'exit' === $_GET['test_previous_handler'] ) {
+		add_action( 'shutdown', function () {
+			trigger_error( 'after the exit', E_USER_WARNING );
+			echo 'report=' . json_encode( $GLOBALS['test_handled'] ) . ' handler=';
+		} );
+	}
 	'private' === $_GET['test_previous_handler'] ? new Test_Private_Handler() : set_error_handler( 'test_previous' );
 	if ( 'twice' === $_GET['test_previous_handler'] ) {
 		add_action( 'plugins_loaded', fn() => $GLOBALS['test_old'] = set_error_handler( 'test_previous' ) );
@@ -475,7 +484,7 @@ if ( isset( $_GET['test_previous_handler'] ) ) {
 
     def test_the_page_sees_no_difference(self):
         kinds = "key,user,silenced,notice,deprecated,temporary,above,user"
-        for previous, counted in {None: 3, "false": 3, "true": 3, "null": 3, "throw": 3, "warns": 3, "twice": 3, "private": None}.items():
+        for previous, counted in {None: 3, "false": 3, "true": 3, "null": 3, "throw": 3, "warns": 3, "exit": 2, "private": None}.items():
             with self.subTest(previous):
                 wp("option", "update", "centobs_php_warnings", "1")
                 seen, _, e = self.report(kinds, previous)
@@ -483,6 +492,11 @@ if ( isset( $_GET['test_previous_handler'] ) ) {
                 self.assertEqual(seen, self.report(kinds, previous)[0])
                 self.assertEqual(e.get("warnings"), counted)
                 self.assertTrue(previous in (None, "private") or "Stock of" in seen, seen)
+
+    def test_previous_handler_installed_again(self):
+        # Above ours, it then calls ours, which calls it: it sees each error twice, but this ends.
+        seen, _, e = self.report("key,user", "twice")
+        self.assertEqual((seen.count("Undefined array key"), e["warnings"]), (2, 2))
 
     def test_error_still_visible_to_other_plugins(self):
         FatalErrors("test_other_plugins_still_see_the_error").debug()
