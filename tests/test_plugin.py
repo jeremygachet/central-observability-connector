@@ -2136,21 +2136,76 @@ class Messages(unittest.TestCase):
         for path in ("/?test_previous=1", "/?test_talkative=Dupont"):
             self.assertEqual(self.messages(path), {})
 
-    def test_message_about_a_recipient(self):
-        # Mail servers repeat the name of the account, which has no recognisable shape.
-        cases = {
-            "User jane.doe unknown": ["Jane Doe <jane.doe@example.com>"], "no mailbox JANE here": ["jane.doe@example.com"],
-            "Élodie refused": ["ÉLODIE <e@example.com>"], "x refused": None, "y refused": [["y"]], "z refused": ["a@example.com"] * 51}
-        for text, to in cases.items():
-            with self.subTest(text):
-                self.assertEqual(self.failed_mail(text, to), None)
-        self.assertEqual(self.failed_mail("Recipients failed: jane.doe@example.com", "jane.doe@example.com"), "Recipients failed: {email}")
-        self.assertEqual(self.failed_mail("Janet refused", ["jane@example.com"]), "Janet refused")
-        self.assertEqual(self.failed_mail("x" * 70000, "jane.doe@example.com"), None)
+    # Each e-mail names another person or domain in one field. WordPress removes all of them but "to" from the data of the error.
+    MAIL = {"to": "a1@one.example", "headers": ["From: Shop <b2@two.example>", "Cc: c3@three.example", "Bcc: d4@four.example", "Reply-To: e5@five.example"]}
 
-    def failed_mail(self, text, to):
-        data = json.dumps([text, to])
-        return json.loads(php(f"list( $text, $to ) = json_decode( <<<'E'\n{data}\nE, true );"
+    def refused_mails(self, cases):
+        """Messages recorded when a real mail server refuses these e-mails: (its answer, what differs from MAIL, command refused)."""
+        cases = [{**self.MAIL, **mail, "reply": f"{command}\n550 {text}"} for text, mail, command in cases]
+        return json.loads(php("""
+            add_action( 'phpmailer_init', function ( $mailer ) {
+                $mailer->isSMTP();
+                $mailer->Host = '127.0.0.1';
+                $mailer->Port = 2525;
+            } );
+            $file   = wp_tempnam();
+            $server = proc_open( array( PHP_BINARY, WP_PLUGIN_DIR . '/neighbour-plugin/smtp.php', $file ), array(), $pipes );
+            for ( $i = 0; $i < 100 && ! ( $ready = @fsockopen( '127.0.0.1', 2525 ) ); $i++ ) {
+                usleep( 50000 );
+            }
+            fclose( $ready );
+            $found = array();
+            foreach ( json_decode( <<<'E'
+""" + json.dumps(cases) + """
+E, true ) as $mail ) {
+                file_put_contents( $file, $mail['reply'] );
+                Request_State::$mail_failures = 0;
+                Request_State::$mail_message  = null;
+                $sent    = wp_mail( $mail['to'], 'Subject', 'Text', $mail['headers'] );
+                $found[] = $sent || 1 !== Request_State::$mail_failures ? 'not refused' : background_failures( false )['mail_message'] ?? null;
+            }
+            proc_terminate( $server );
+            unlink( $file );
+            echo wp_json_encode( $found );"""))
+
+    def test_message_about_a_correspondent(self):
+        # Mail servers repeat the name of an account, which has no recognisable shape. "In doubt" means no message.
+        person = "Jane Doe <jane.doe@dupont-martin.example>"
+        fields = {"to": {"to": person}, "second to": {"to": ["a1@one.example", person]}}
+        for n, field in enumerate(("From", "Cc", "Bcc", "Reply-To")):
+            headers = list(self.MAIL["headers"])
+            headers[n] = f"{field}: {person}"
+            fields[field] = {"headers": headers}
+        cases = []
+        for mail in fields.values():
+            for text in ("User jane.doe unknown", "no mailbox JANE here", "Doe: refused", "Host dupont-martin.example not found", "mx.DUPONT-MARTIN.example. down"):
+                cases += [(text, mail, "RCPT TO"), (text, mail, "MAIL FROM")]
+        accents = {"headers": ["Cc: =?UTF-8?Q?H=C3=A9l=C3=A8ne?= <c3@three.example>", "Bcc: \u00c9LODIE <d4@four.example>"]}
+        cases += [("User helene unknown", {"headers": ["Cc: H\u00e9l\u00e8ne <c3@three.example>"]}, "RCPT TO"), ("\u00e9lodie refused", accents, "RCPT TO"),
+                  ("one@x.example,jane.doe refused", {"to": person}, "RCPT TO"), ("one@x.example(jane.doe) refused", {"to": person}, "RCPT TO"),
+                  ("x refused", {"to": [f"a{n}@example.com" for n in range(51)]}, "RCPT TO")]
+        for case, found in zip(cases, self.refused_mails(cases)):
+            self.assertIsNone(found, case)
+
+    def test_message_about_nobody(self):
+        full, janet = self.refused_mails([("Mailbox full", {}, "RCPT TO"), ("Janet refused", {"to": "jane@one.example"}, "RCPT TO")])
+        self.assertRegex(full, r"^SMTP Error: The following recipients failed: \{email\} Mailbox full")
+        self.assertIn("Janet refused", janet)
+
+    def test_failure_reported_by_another_plugin(self):
+        # Without the mailer of this very e-mail, nobody knows who else it names.
+        self.assertEqual(self.failed_mail("User jane unknown", "b@example.com"), None)
+        self.assertEqual(self.failed_mail("User jane unknown", "b@example.com", "c@example.com"), None)
+        self.assertEqual(self.failed_mail("Mailbox full", "b@example.com", "b@example.com"), "Mailbox full")
+        self.assertEqual(self.failed_mail("x" * 70000, "b@example.com", "b@example.com"), None)
+        for to in (None, [["b@example.com"]], [], 5):
+            self.assertEqual(self.failed_mail("Mailbox full", to, "b@example.com"), None)
+
+    def failed_mail(self, text, to, in_mailer=None):
+        data = json.dumps([text, to, in_mailer])
+        return json.loads(php(f"list( $text, $to, $in_mailer ) = json_decode( <<<'E'\n{data}\nE, true );"
+                              "foreach ( array( 'PHPMailer', 'Exception' ) as $file ) { require_once ABSPATH . WPINC . \"/PHPMailer/$file.php\"; }"
+                              "if ( $in_mailer ) { $GLOBALS['phpmailer'] = new \\PHPMailer\\PHPMailer\\PHPMailer( true ); $GLOBALS['phpmailer']->addAddress( $in_mailer ); }"
                               "do_action( 'wp_mail_failed', new \\WP_Error( 'x', $text, array( 'to' => $to ) ) );"
                               "do_action( 'wp_mail_failed', new \\WP_Error( 'x', 'second', array( 'to' => 'b@example.com' ) ) );"
                               "echo wp_json_encode( background_failures( false )['mail_message'] ?? null );"))
