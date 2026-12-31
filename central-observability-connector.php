@@ -14,9 +14,10 @@
  * Domain Path:       /languages
  *
  * Never recorded: page address, parameters, slug, search terms, IP address, browser, referrer, cookies,
- * user name, e-mail, token, submitted content, text of error messages. The request address, the IP address and the
- * browser name are only compared in memory; the name of the matching category is kept. Any change must keep
- * this rule (see the Privacy class in tests/test_plugin.py).
+ * user name, e-mail, token, submitted content. The request address, the IP address and the browser name are only
+ * compared in memory; the name of the matching category is kept. The text of errors is only recorded if its option
+ * is on, and goes through mask_message() first. Any change must keep this rule (see the Privacy class in
+ * tests/test_plugin.py).
  *
  * @package CentralObservabilityConnector
  */
@@ -42,6 +43,7 @@ require __DIR__ . '/includes/threats.php';
 require __DIR__ . '/includes/ip-lookup.php';
 require __DIR__ . '/includes/ip-list.php';
 require __DIR__ . '/includes/rest-routes.php';
+require __DIR__ . '/includes/messages.php';
 require __DIR__ . '/includes/fatal-errors.php';
 require __DIR__ . '/includes/outgoing.php';
 require __DIR__ . '/includes/warnings.php';
@@ -71,7 +73,7 @@ add_action( 'centobs_cleanup', __NAMESPACE__ . '\\run_cleanup_task', 10, 0 );
 register_shutdown_function( __NAMESPACE__ . '\\record_request' );
 add_action( 'shutdown', __NAMESPACE__ . '\\remember_fatal_error', PHP_INT_MIN );
 add_action( 'wp_login_failed', __NAMESPACE__ . '\\count_failed_login', 10, 0 );
-add_action( 'wp_mail_failed', __NAMESPACE__ . '\\count_mail_failure', 10, 0 );
+add_action( 'wp_mail_failed', __NAMESPACE__ . '\\count_mail_failure' );
 add_action( 'cron_reschedule_event_error', __NAMESPACE__ . '\\count_cron_error', 10, 3 );
 add_action( 'cron_unschedule_event_error', __NAMESPACE__ . '\\count_cron_error', 10, 3 );
 add_filter( 'pre_http_request', __NAMESPACE__ . '\\start_outgoing_call', PHP_INT_MAX );

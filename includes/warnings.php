@@ -16,8 +16,7 @@ namespace CentralObservabilityConnector;
 
 defined( 'ABSPATH' ) || exit;
 
-const MAX_WARNINGS     = 10000000;
-const MAX_KEPT_MESSAGE = 65536; // Bytes. The text of an error stays in memory until the end of the request: above, it is not kept.
+const MAX_WARNINGS = 10000000;
 
 /** Starts counting the warnings, if the option is on. WP-CLI commands give no "request" event: nothing to count there. */
 function watch_warnings(): void {
@@ -84,10 +83,13 @@ function handle_php_error( ...$error ) {
  */
 function warnings(): array {
 	$first = Request_State::$first_warning;
-	return null === $first ? array() : array(
+	if ( null === $first ) {
+		return array();
+	}
+	return array(
 		'warnings'     => min( MAX_WARNINGS, Request_State::$warnings ),
 		'warning_type' => $first['type'],
 		'warning_file' => relative_code_file( $first['file'] ),
 		'warning_line' => max( 0, min( 10000000, $first['line'] ) ),
-	);
+	) + message_field( 'warning_message', $first['message'] );
 }

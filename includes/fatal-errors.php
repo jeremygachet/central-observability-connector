@@ -31,7 +31,7 @@ function remember_fatal_error(): void {
 }
 
 /**
- * Type, class, file, line and stack of a fatal error. The message is never kept, as it may contain personal data.
+ * Type, class, file, line and stack of a fatal error, and its message if the option for messages is on.
  *
  * @param array{type: int, message: string, file: string, line: int, trace?: mixed}|null $error Result of error_get_last().
  * @return array<string, mixed>|null
@@ -63,7 +63,7 @@ function describe_fatal_error( ?array $error ): ?array {
 	return $fields + array(
 		'fatal_file' => relative_code_file( $error['file'] ),
 		'fatal_line' => (int) $error['line'],
-	) + ( $stack ? array( 'fatal_stack' => $stack ) : array() );
+	) + message_field( 'fatal_message', $error['message'] ) + ( $stack ? array( 'fatal_stack' => $stack ) : array() );
 }
 
 /**

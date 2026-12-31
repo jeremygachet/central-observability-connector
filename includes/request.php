@@ -10,6 +10,9 @@ namespace CentralObservabilityConnector;
 
 defined( 'ABSPATH' ) || exit;
 
+const MAX_KEPT_MESSAGE = 65536; // Bytes. The text of a warning or of a failed e-mail waits in memory for the end of the request: above, it is not kept.
+const MAX_RECIPIENTS   = 50;
+
 const HTTP_METHODS = array( 'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS' );
 
 /** WordPress offers the name that was tried; it is deliberately not asked for. */
@@ -17,9 +20,67 @@ function count_failed_login(): void {
 	++Request_State::$failed_logins;
 }
 
-/** WordPress offers the recipient, the subject and the text; they are deliberately not asked for. */
-function count_mail_failure(): void {
+/** Whether the text of errors is recorded. Off by default: the masking cannot recognise everything. */
+function records_messages(): bool {
+	return '1' === (string) get_option( 'centobs_error_messages', '0' );
+}
+
+/**
+ * The text of an error as a field, masked. Empty if the option is off or if nothing can be shown for certain. The masking takes a
+ * few milliseconds: only to be called for a text that is going to be recorded.
+ *
+ * @param string      $name Name of the field.
+ * @param string|null $text Text as PHP or WordPress gave it.
+ * @return array<string, string>
+ */
+function message_field( string $name, ?string $text ): array {
+	$message = null !== $text && records_messages() ? mask_message( $text ) : null;
+	return null === $message ? array() : array( $name => $message );
+}
+
+/**
+ * Counts an e-mail that could not be handed over. WordPress also offers its subject and content, deliberately not asked for.
+ *
+ * @param mixed $error A \WP_Error.
+ */
+function count_mail_failure( $error = null ): void {
 	++Request_State::$mail_failures;
+	if ( Request_State::$mail_failures > 1 || ! $error instanceof \WP_Error || ! records_messages() ) {
+		return;
+	}
+	$text = $error->get_error_message();
+	$data = $error->get_error_data();
+	// @phpstan-ignore function.alreadyNarrowedType (another plugin can put anything there)
+	if ( is_string( $text ) && strlen( $text ) <= MAX_KEPT_MESSAGE && ! names_a_recipient( $text, is_array( $data ) ? $data['to'] ?? null : null ) ) {
+		Request_State::$mail_message = $text;
+	}
+}
+
+/**
+ * Whether a text repeats the name of a recipient outside an e-mail address: mail servers answer "user jane.doe unknown", which
+ * has no recognisable shape. The recipients are only compared, never recorded. In doubt, the answer is yes.
+ *
+ * @param string $text       Text of the error.
+ * @param mixed  $recipients One address or several, as "Jane Doe <jane.doe@example.com>".
+ */
+function names_a_recipient( string $text, $recipients ): bool {
+	$recipients = is_string( $recipients ) ? explode( ',', $recipients ) : $recipients;
+	if ( ! is_array( $recipients ) || ! $recipients || count( $recipients ) > MAX_RECIPIENTS || array_filter( $recipients, 'is_string' ) !== $recipients ) {
+		return true;
+	}
+	$text = preg_replace( '/[^\s<>@]*+@[^\s<>]++/u', ' ', $text ); // Always masked.
+	foreach ( $recipients as $recipient ) {
+		$name = preg_replace( '/@[^@]*$/D', '', $recipient );
+		if ( null === $text || null === $name || false === preg_match_all( '/[\p{L}\p{N}\p{M}]{2,}+/u', $name, $words ) ) {
+			return true;
+		}
+		foreach ( $words[0] as $word ) {
+			if ( 0 !== preg_match( '/(?<![\p{L}\p{N}])' . $word . '(?![\p{L}\p{N}])/iu', $text ) ) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 /**
@@ -82,7 +143,7 @@ function background_failures( bool $fatal ): array {
 			'cron_hook'     => ( $fatal ? stopped_task() : null ) ?? Request_State::$cron_hook,
 			'cron_errors'   => min( 1000000, Request_State::$cron_errors ),
 		)
-	);
+	) + message_field( 'mail_message', Request_State::$mail_message );
 }
 
 /** Entry points recognised without looking at the main query, or null. */

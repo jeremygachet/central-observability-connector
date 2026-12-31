@@ -40,6 +40,13 @@ final class Request_State {
 	public static int $mail_failures = 0;
 
 	/**
+	 * Text of the first failure, as WordPress gave it. In memory only, and only if messages are recorded.
+	 *
+	 * @var string|null
+	 */
+	public static ?string $mail_message = null;
+
+	/**
 	 * Scheduled tasks that WordPress could not reschedule or remove.
 	 *
 	 * @var int
