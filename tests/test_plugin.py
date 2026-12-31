@@ -721,12 +721,17 @@ class OutgoingCalls(unittest.TestCase):
                 self.assertLess(memory, 8388608)
 
     def test_cost_with_many_different_characters(self):
-        ms, memory, host = self.cost("all different", "$x = ''; for ( $i = 0x4E00; strlen( $x ) < 500000; $i++ ) { $x .= mb_chr( $i ); }"
-                                     "$_POST = array( 'x' => $x );",
+        # The end is decoded several times: everything is compared again each time.
+        ms, memory, host = self.cost("all different", "$x = ''; for ( $i = 0x0800; strlen( $x ) < 499000; $i++ ) { $x .= mb_chr( $i ); }"
+                                     "$_POST = array( 'x' => $x . '%25252541' );",
                                      "outgoing_host( 'jane-dupont.myshopify.example' )")
         self.assertEqual(host, "jane-dupont.myshopify.example")
         self.assertLess(ms, 700)
         self.assertLess(memory, 8388608)
+        # No accent is missed among the characters that are not looked at.
+        self.assertEqual(php("for ( $i = 0x80; $i < 0x110000; $i++ ) { $c = (string) mb_chr( $i );"
+                             "$plain = remove_accents( $c, 'en_US' );"
+                             "if ( $plain !== without_accents( $c ) && preg_match( '/[a-z]/i', $plain ) ) { echo dechex( $i ), ' '; } }"), "")
 
     def test_cost_of_many_backslashes(self):
         for jit in (0, 1):
