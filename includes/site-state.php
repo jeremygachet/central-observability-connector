@@ -38,17 +38,18 @@ function record_site_state_if_due( int $dropped ): bool {
 }
 
 /**
- * Versions of WordPress, PHP and the theme.
+ * Versions of this plugin, WordPress, PHP and the theme.
  *
  * @return array<string, string>
  */
 function site_versions(): array {
 	$theme = wp_get_theme();
 	return array(
-		'wp_version'    => substr( get_bloginfo( 'version' ), 0, 40 ),
-		'php_version'   => substr( PHP_VERSION, 0, 40 ),
-		'theme'         => substr( sanitize_key( $theme->get_stylesheet() ), 0, 60 ),
-		'theme_version' => substr( (string) preg_replace( '/[^\w.+-]/', '', (string) $theme->get( 'Version' ) ), 0, 40 ),
+		'plugin_version' => VERSION,
+		'wp_version'     => substr( get_bloginfo( 'version' ), 0, 40 ),
+		'php_version'    => substr( PHP_VERSION, 0, 40 ),
+		'theme'          => substr( sanitize_key( $theme->get_stylesheet() ), 0, 60 ),
+		'theme_version'  => substr( (string) preg_replace( '/[^\w.+-]/', '', (string) $theme->get( 'Version' ) ), 0, 40 ),
 	);
 }
 
@@ -90,8 +91,27 @@ function site_counters( int $previous, int $now, int $dropped ): array {
 		'buffer_rows'    => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', table() ) ),
 		'buffer_dropped' => $dropped,
 	);
+	$admins   = count_administrators();
 	$updated  = (int) ( get_option( 'centobs_ip_list' )['updated'] ?? 0 );
-	return $counters + ( $updated ? array( 'ip_list_age_h' => max( 0, intdiv( $now - $updated, HOUR_IN_SECONDS ) ) ) : array() );
+	return $counters + ( null === $admins ? array() : array( 'administrators' => $admins ) ) + ( $updated ? array( 'ip_list_age_h' => max( 0, intdiv( $now - $updated, HOUR_IN_SECONDS ) ) ) : array() );
+}
+
+/**
+ * Accounts with the "administrator" role, or null if they cannot be counted. Read from the database: malware often adds its
+ * account there, where no hook sees it, and hides it from the list of accounts with a filter.
+ * An account that has the same rights through another role is not counted.
+ */
+function count_administrators(): ?int {
+	global $wpdb;
+	$count = $wpdb->get_var(
+		$wpdb->prepare(
+			'SELECT COUNT(DISTINCT user_id) FROM %i WHERE meta_key = %s AND meta_value LIKE %s',
+			$wpdb->usermeta,
+			$wpdb->get_blog_prefix() . 'capabilities',
+			'%"administrator"%'
+		)
+	);
+	return null === $count ? null : (int) $count;
 }
 
 /**

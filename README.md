@@ -134,7 +134,8 @@ if ( 'https' === ( $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '' ) ) {
 - The list of malicious addresses only has IPv4 addresses. Behind a proxy, WordPress may see the address of the proxy: `ip_reputation`
   then stays absent. `X-Forwarded-For` is ignored, as anyone can forge it.
 - Not recorded: errors before the plugin is loaded, a request during which another plugin calls `exit` in the `shutdown` action or forgets
-  an open transaction, and WP-CLI commands. With `ALTERNATE_WP_CRON`, a scheduled task that ends in a fatal error is recorded without its name.
+  an open transaction, and WP-CLI commands, except the changes they make to the site (`site_change`). With `ALTERNATE_WP_CRON`, a
+  scheduled task that ends in a fatal error is recorded without its name.
 - If a backup locks the table, a page waits one second at most, then nothing is recorded for a minute, and so on until the lock ends. If
   the uploads folder is not writable, or is on remote storage, this pause cannot be noted and each page waits its second. On remote
   storage the list of malicious addresses is not available either.

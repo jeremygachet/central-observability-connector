@@ -201,13 +201,16 @@ function measurements( ?array $fatal ): array {
 }
 
 /**
- * The events of the current request: "request", and "login_failed" if a login failed.
+ * The events of the current request: "request", then what else happened. WP-CLI commands only give the changes made to the site.
  *
  * @param array<string, mixed>|null $fatal Description of the fatal error, if any.
  * @param int                       $ts_ms Date in milliseconds.
  * @return array<int, array<string, mixed>>
  */
 function build_events( ?array $fatal, int $ts_ms ): array {
+	if ( is_wp_cli() ) {
+		return change_events( $ts_ms );
+	}
 	$measurements = measurements( $fatal );
 	$threat       = '0' === (string) get_option( 'centobs_detect_threats', '1' ) ? null : detect_threat();
 	$reputation   = ip_reputation( (string) filter_var( server_value( 'REMOTE_ADDR' ), FILTER_VALIDATE_IP ) );
@@ -219,7 +222,15 @@ function build_events( ?array $fatal, int $ts_ms ): array {
 			'attempts' => min( 65535, Request_State::$failed_logins ),
 		) + $reputation;
 	}
-	return $events;
+	if ( Request_State::$admin_login ) {
+		$events[] = event_header( 'admin_login', $ts_ms ) + array( 'route' => $measurements['route'] ) + $reputation;
+	}
+	return array_merge( $events, change_events( $ts_ms ) );
+}
+
+/** Whether this is a WP-CLI command. */
+function is_wp_cli(): bool {
+	return defined( 'WP_CLI' ) && WP_CLI;
 }
 
 /**
@@ -235,7 +246,7 @@ function record_request(): void {
 	set_error_handler( fn() => true ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- keeps our own warnings out of the site; restored below.
 	try {
 		$fatal = Request_State::$fatal ?? describe_fatal_error( $last_error );
-		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || ( Request_State::$pull_served && ! $fatal ) || Request_State::$stopped || is_paused() ) {
+		if ( ( is_wp_cli() && ! Request_State::$changes ) || ( Request_State::$pull_served && ! $fatal ) || Request_State::$stopped || is_paused() ) {
 			return;
 		}
 		$ts_ms  = now_ms();

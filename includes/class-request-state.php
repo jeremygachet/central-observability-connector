@@ -89,6 +89,20 @@ final class Request_State {
 	public static ?array $worst_call = null;
 
 	/**
+	 * Changes made to the site.
+	 *
+	 * @var array<int, array<string, string>>
+	 */
+	public static array $changes = array();
+
+	/**
+	 * An administrator logged in, and the option to record it is on.
+	 *
+	 * @var bool
+	 */
+	public static bool $admin_login = false;
+
+	/**
 	 * A pull was answered: the request is not recorded.
 	 *
 	 * @var bool

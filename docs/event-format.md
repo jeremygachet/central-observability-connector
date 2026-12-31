@@ -52,7 +52,7 @@ Three kinds of text are used below:
 | `warning_file` | file | Of the first warning |
 | `warning_line` | integer | Of the first warning, 10,000,000 at most |
 | `warning_message` | message | Of the first warning |
-| `http_calls` | integer | Blocking outgoing HTTP calls, 1,000,000 at most |
+| `http_calls` | integer | Blocking outgoing HTTP calls made with the functions of WordPress, not directly with cURL; 1,000,000 at most |
 | `http_calls_failed` | integer | Of these, failed or answered with 400 or more; 1,000,000 at most |
 | `http_calls_ms` | number | Time spent in these calls, 86,400,000 at most |
 | `http_call_host` | text | Host of the worst call (a failure first, then the slowest), only if it failed or took 1 second or more. Lower case, 253 characters at most; labels of `a-z 0-9 _ -` or `{redacted}`; `ip` for an IP address; the last label is never a number, decimal or hexadecimal (`0x…`); `{request}` for a host sent by the visitor. Removed if invalid |
@@ -93,22 +93,29 @@ The name that was tried is never kept.
 | `buffer_rows` | integer | Rows waiting in the site |
 | `buffer_dropped` | integer | Events deleted before they were pulled, since the previous state. An estimate based on row numbers |
 | `ip_list_age_h` | integer | Only if the list was downloaded: age in hours |
-| `administrators` | integer | Accounts with the `administrator` role, read from the database; 1,000,000,000 at most |
+| `administrators` | integer | Accounts with the `administrator` role, read from the database; another role with the same rights is not counted; 1,000,000,000 at most |
 | `plugin_version` | version | Version of this plugin |
 
 ## `site_change`: something was changed on the site
 
-Never who did it. 20 per request at most.
+Never who did it. 20 per request at most, WP-CLI commands included.
+
+Not seen: files changed without WordPress (FTP, a hacker), direct writes to the database, a command run with `--skip-plugins`, a
+single update whose download fails, and the deactivation of this plugin itself: **alert on silence too**.
 
 | Field | Type | Content |
 |---|---|---|
 | `change` | text | `administrator_added`, `plugin_activated`, `plugin_deactivated`, `plugin_installed`, `plugin_updated`, `plugin_deleted`, `theme_switched`, `theme_installed`, `theme_updated`, `theme_deleted`, `core_updated` or `file_editor_used` (a save was asked for in the file editor) |
 | `component` | text | Folder of the plugin or theme, or file name of a plugin without a folder. 100 characters of `A-Z a-z 0-9 _ . -` at most, not starting with a dot, without `..`. Removed if invalid |
-| `outcome` | text | `ok` or `failed`, absent when unknown |
+| `outcome` | text | `ok` or `failed`, absent when unknown: when several updates are made at once, WordPress only gives the last result |
+
+A plugin or theme replaced by an uploaded zip is `plugin_installed` or `theme_installed`. An automatic update of WordPress that fails
+and is then undone gives two `core_updated` with `ok`: compare with `wp_version`.
 
 ## `admin_login`: an administrator logged in
 
-Only if its option is on. No name, number or address.
+Only if its option is on. No name, number or address. Counts the accounts that can manage the site (`manage_options`), before any
+second factor asked by another plugin. Application passwords are not seen.
 
 | Field | Type | Content |
 |---|---|---|

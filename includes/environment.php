@@ -127,7 +127,7 @@ function deactivate(): void {
  */
 function warn_about_remaining_rows(): void {
 	$text = __( 'Central Observability Connector is deactivated, but its table is locked, probably by a backup, and could not be emptied. Its measurements stay in the database until you activate the plugin again, or delete it.', 'central-observability-connector' );
-	if ( defined( 'WP_CLI' ) && WP_CLI ) {
+	if ( is_wp_cli() ) {
 		\WP_CLI::warning( $text );
 		return;
 	}

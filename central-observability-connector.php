@@ -45,6 +45,7 @@ require __DIR__ . '/includes/rest-routes.php';
 require __DIR__ . '/includes/fatal-errors.php';
 require __DIR__ . '/includes/outgoing.php';
 require __DIR__ . '/includes/request.php';
+require __DIR__ . '/includes/site-changes.php';
 require __DIR__ . '/includes/site-state.php';
 require __DIR__ . '/includes/pull.php';
 
@@ -72,6 +73,17 @@ add_action( 'cron_reschedule_event_error', __NAMESPACE__ . '\\count_cron_error',
 add_action( 'cron_unschedule_event_error', __NAMESPACE__ . '\\count_cron_error', 10, 3 );
 add_filter( 'pre_http_request', __NAMESPACE__ . '\\start_outgoing_call', PHP_INT_MAX );
 add_action( 'http_api_debug', __NAMESPACE__ . '\\count_outgoing_call', 10, 5 );
+add_action( 'add_user_role', __NAMESPACE__ . '\\note_role', 10, 2 );
+add_action( 'activated_plugin', __NAMESPACE__ . '\\note_plugin_activated' );
+add_action( 'deactivated_plugin', __NAMESPACE__ . '\\note_plugin_deactivated' );
+add_action( 'deleted_plugin', __NAMESPACE__ . '\\note_plugin_deleted', 10, 2 );
+add_action( 'deleted_theme', __NAMESPACE__ . '\\note_theme_deleted', 10, 2 );
+add_action( 'switch_theme', __NAMESPACE__ . '\\note_theme_switched', 10, 2 );
+add_action( 'upgrader_process_complete', __NAMESPACE__ . '\\note_upgrade', 10, 2 );
+add_action( 'wp_ajax_edit-theme-plugin-file', __NAMESPACE__ . '\\note_file_editor', 0, 0 );
+add_action( 'load-plugin-editor.php', __NAMESPACE__ . '\\note_file_editor', 0, 0 );
+add_action( 'load-theme-editor.php', __NAMESPACE__ . '\\note_file_editor', 0, 0 );
+add_action( 'wp_login', __NAMESPACE__ . '\\note_admin_login', 10, 2 );
 add_filter( 'rest_dispatch_request', __NAMESPACE__ . '\\remember_rest_route', 10, 3 );
 add_filter( 'rest_request_after_callbacks', __NAMESPACE__ . '\\remember_refused_rest_route', 10, 3 );
 add_action( 'rest_api_init', __NAMESPACE__ . '\\open_pull_route', 0, 0 );
