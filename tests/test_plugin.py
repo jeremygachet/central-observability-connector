@@ -182,7 +182,7 @@ class Privacy(unittest.TestCase):
         visit("/?s=confidential-word+jane.doe@example.com", headers=headers)
         for error in ("test_exception", "test_missing_function", "test_late", "test_deep", "test_talkative", "test_previous", "test_client"):
             visit(f"/?{error}=very-secret-token{more}", headers=headers)
-        for errors in ("key", "user", "silenced", "notice,deprecated,user", "storm"):
+        for errors in ("missing", "user", "silenced", "notice,deprecated,user", "storm"):
             visit(f"/?test_errors={errors}{more}", headers=headers)
         visit(f"/?test_mail=1{more}", headers=headers)
         for call in ("refused", "closed", "dns", "tls", "blocked", "invalid", "address"):
@@ -490,17 +490,17 @@ if ( isset( $_GET['test_previous_handler'] ) ) {
 
     def test_off_by_default(self):
         wp("option", "delete", "centobs_php_warnings")
-        _, handler, e = self.report("key,user")
+        _, handler, e = self.report("missing,user")
         self.assertEqual((handler, set(e)), ("NULL", BASE_FIELDS))
 
     def test_fields(self):
-        _, handler, e = self.report("notice,deprecated,silenced,key,user,key")
+        _, handler, e = self.report("notice,deprecated,silenced,missing,user,missing")
         self.assertEqual(handler, self.OURS)
         line = next(n for n, text in enumerate((HERE / "neighbour-plugin/neighbour-plugin.php").read_text().splitlines(), 1) if "$none['jane-doe'];" in text)
         self.assertEqual({name: value for name, value in e.items() if name.startswith("warning")},
                          {"warnings": 3, "warning_type": "E_WARNING", "warning_file": "plugins/neighbour-plugin/neighbour-plugin.php", "warning_line": line})
         self.assertFalse(e["fatal"])
-        self.assertEqual(self.report("user,key")[2]["warning_type"], "E_USER_WARNING")
+        self.assertEqual(self.report("user,missing")[2]["warning_type"], "E_USER_WARNING")
         for kinds in ("silenced", "notice,deprecated"):
             self.assertEqual(set(self.report(kinds)[2]), BASE_FIELDS)
 
@@ -510,7 +510,7 @@ if ( isset( $_GET['test_previous_handler'] ) ) {
         self.assertNotIn("secret", json.dumps(e))
 
     def test_the_page_sees_no_difference(self):
-        kinds = "key,user,silenced,notice,deprecated,temporary,above,user"
+        kinds = "missing,user,silenced,notice,deprecated,temporary,above,user"
         for previous, counted in {None: 3, "false": 3, "true": 3, "null": 3, "throw": 3, "warns": 3, "exit": 2, "private": None}.items():
             with self.subTest(previous):
                 wp("option", "update", "centobs_php_warnings", "1")
@@ -522,7 +522,7 @@ if ( isset( $_GET['test_previous_handler'] ) ) {
 
     def test_previous_handler_installed_again(self):
         # Above ours, it then calls ours, which calls it: it sees each error twice, but this ends.
-        seen, _, e = self.report("key,user", "twice")
+        seen, _, e = self.report("missing,user", "twice")
         self.assertEqual((seen.count("Undefined array key"), e["warnings"]), (2, 2))
 
     def test_error_still_visible_to_other_plugins(self):
@@ -2077,8 +2077,8 @@ class Messages(unittest.TestCase):
     def test_one_message_of_each_kind(self):
         self.assertEqual(self.messages("/?test_client=1"), {"fatal_message": "Client Dupont unknown, see {email}"})
         # The first one, however many there are.
-        self.assertEqual(self.messages("/?test_errors=notice,silenced,user,key,storm"), {"warning_message": "Stock of {email} is low"})
-        self.assertEqual(self.messages("/?test_errors=key,user"), {"warning_message": "Undefined array key {quoted}"})
+        self.assertEqual(self.messages("/?test_errors=notice,silenced,user,missing,storm"), {"warning_message": "Stock of {email} is low"})
+        self.assertEqual(self.messages("/?test_errors=missing,user"), {"warning_message": "Undefined array key {quoted}"})
         self.assertEqual(self.messages("/?test_mail=2"), {"mail_message": "Could not instantiate mail function."})
         self.assertRegex(self.messages("/?test_memory=1")["fatal_message"], r"^Allowed memory size of \d+ bytes exhausted \(tried to allocate \d+ bytes\)$")
         # The text of a failed call often holds the full address: never kept.
@@ -2295,7 +2295,7 @@ class WithTheCollector(unittest.TestCase):
             wp("option", "update", option, "1")
         Browser().log_in("test-admin")
         for path in ("/hello-world/", "/", "/?test_exception=1", "/?test_call=closed", "/.env", "/wp-json/neighbour/v1/item/1/a", "/absent/",
-                     "/?test_client=1", "/?test_errors=key", "/?test_mail=1", "/?test_memory=1") * 2:
+                     "/?test_client=1", "/?test_errors=missing", "/?test_mail=1", "/?test_memory=1") * 2:
             visit(path)
         for option in Privacy.OPTIONS:
             wp("option", "delete", option)

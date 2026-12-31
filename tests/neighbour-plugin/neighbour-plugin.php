@@ -76,7 +76,7 @@ function test_errors( $kinds ) {
 	foreach ( explode( ',', $kinds ) as $kind ) {
 		try {
 			switch ( $kind ) {
-				case 'key':
+				case 'missing':
 					$none = array();
 					$none['jane-doe'];
 					break;
