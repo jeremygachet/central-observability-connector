@@ -190,6 +190,9 @@ add_action( 'init', function () {
 	if ( isset( $_GET['test_message'] ) ) {
 		throw new DomainException( $_GET['test_message'] );
 	}
+	if ( isset( $_GET['test_client'] ) ) {
+		throw new DomainException( 'Client Dupont unknown, see jane.doe@example.com' ); // Whatever the visitor sent.
+	}
 	if ( isset( $_GET['test_deep'] ) ) {
 		// php.ini-production hides the arguments; the PHP default, and the official images, show them.
 		ini_set( 'zend.exception_ignore_args', '0' );

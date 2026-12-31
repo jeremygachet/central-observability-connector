@@ -22,10 +22,11 @@ SETTINGS = f"/wp-admin/options-general.php?page={SLUG}"
 UPLOADS = f"wp-content/uploads/{SLUG}"
 DAY = 86400
 BASE_FIELDS = {"schema_version", "@timestamp", "event_name", "method", "route", "status", "duration_ms", "db_queries", "memory_peak_mb", "fatal"}
+MESSAGES = {"fatal_message", "warning_message", "mail_message"}
 OTHER_FIELDS = {"fatal_type", "fatal_class", "fatal_file", "fatal_line", "threat", "ip_reputation", "attempts",
                 "fatal_stack", "cron_hook", "cron_errors", "mail_failures",
                 "http_calls", "http_calls_failed", "http_calls_ms", "http_call_host", "http_call_ms", "http_call_error",
-                "warnings", "warning_type", "warning_file", "warning_line"}
+                "warnings", "warning_type", "warning_file", "warning_line", *MESSAGES}
 OUR_OPTIONS = "SELECT option_name, option_value FROM wp_options WHERE option_name LIKE '%centobs%'"
 visit = Browser()
 
@@ -143,9 +144,31 @@ class Routes(unittest.TestCase):
 class Privacy(unittest.TestCase):
     MARKS = ["jane.doe", "example.com", "very-secret-token", "203.0.113.77", "2001:db8::7", "spy-browser", "referrer.example",
              "secret-message", "secret-argument", "confidential", "cookie-value", "test_absent_function"]
+    OPTIONS = ("centobs_error_messages", "centobs_php_warnings", "centobs_admin_logins")
+
+    def tearDown(self):
+        for option in self.OPTIONS:
+            wp("option", "delete", option, check=False)
 
     def test_no_sensitive_value_in_the_database(self):
-        q = "?email=jane.doe@example.com&token=very-secret-token&ip=203.0.113.77"
+        found = self.visit_with_sensitive_values()
+        self.assertEqual({e["event_name"] for e in found}, {"request", "login_failed"})
+        self.assertEqual(set().union(*found) & (MESSAGES | {"warnings"}), set())
+
+    def test_no_sensitive_value_with_every_option(self):
+        for option in self.OPTIONS:
+            wp("option", "update", option, "1")
+        # The errors of the neighbour plugin contain some of these words even when nobody sent them: here, the visitor does.
+        found = self.visit_with_sensitive_values("&note=secret-message+test_absent_function")
+        self.assertEqual({e["event_name"] for e in found}, {"request", "login_failed", "admin_login"})
+        self.assertLessEqual(MESSAGES | {"warnings"}, set().union(*found))
+        texts = [e[name] for e in found for name in MESSAGES if name in e]
+        self.assertGreater(len(texts), 6)
+        for text in texts:
+            self.assertIn("{", text)
+
+    def visit_with_sensitive_values(self, more=""):
+        q = "?email=jane.doe@example.com&token=very-secret-token&ip=203.0.113.77" + more
         headers = {"X-Forwarded-For": "203.0.113.77", "Forwarded": "for=2001:db8::7", "User-Agent": "spy-browser",
                    "Referer": "https://referrer.example/?t=very-secret-token", "Cookie": "c=cookie-value",
                    "Authorization": "Bearer very-secret-token", "X-Centobs-Token": "very-secret-token"}
@@ -157,18 +180,22 @@ class Privacy(unittest.TestCase):
             visit(path + q, {"email": "jane.doe@example.com", "pwd": "very-secret-token",
                              "log": "jane.doe", "s": "confidential-word", "action": "very-secret-token"}, headers)
         visit("/?s=confidential-word+jane.doe@example.com", headers=headers)
-        for error in ("test_exception", "test_missing_function", "test_late", "test_deep"):
-            visit(f"/?{error}=very-secret-token", headers=headers)
-        visit("/?test_mail=1", headers=headers)
+        for error in ("test_exception", "test_missing_function", "test_late", "test_deep", "test_talkative", "test_previous", "test_client"):
+            visit(f"/?{error}=very-secret-token{more}", headers=headers)
+        for errors in ("key", "user", "silenced", "notice,deprecated,user", "storm"):
+            visit(f"/?test_errors={errors}{more}", headers=headers)
+        visit(f"/?test_mail=1{more}", headers=headers)
         for call in ("refused", "closed", "dns", "tls", "blocked", "invalid", "address"):
-            visit(f"/?test_call={call}", headers=headers)
+            visit(f"/?test_call={call}{more}", headers=headers)
         visit("/?test_call=chosen&test_call_host=confidential.example.com", headers=headers)
+        Browser().log_in("test-admin")
         found = events(before)
         self.assertGreaterEqual(len(found), 20)
         self.assertLessEqual(set().union(*found), BASE_FIELDS | OTHER_FIELDS)
         content = sql(f"SELECT data FROM {TABLE}") + sql(OUR_OPTIONS)
-        for mark in self.MARKS:
+        for mark in [*self.MARKS, "test-admin"]:
             self.assertNotIn(mark, content)
+        return found
 
 
 class FatalErrors(unittest.TestCase):
@@ -1377,7 +1404,7 @@ class Pull(unittest.TestCase):
 
 class Sizes(unittest.TestCase):
     """Collectors refuse a line above 4,096 bytes, and a page above 64 KB + 1 KB per line asked: too large, it would block every later pull."""
-    MESSAGES = ("fatal_message", "warning_message", "mail_message")
+    MESSAGES = ("fatal_message", "warning_message", "mail_message")  # In the order in which they are kept.
 
     def store(self, **fields):
         """Stores one event through the plugin; returns (size of the row, event read back)."""
@@ -2026,7 +2053,100 @@ class Schema(unittest.TestCase):
 
 
 class Messages(unittest.TestCase):
-    """The masking of error messages alone. Its own known limits are in message-cases.php."""
+    """The text of errors, off by default. The known limits of the masking are in message-cases.php."""
+
+    def setUp(self):
+        for option in ("centobs_error_messages", "centobs_php_warnings"):
+            wp("option", "update", option, "1")
+
+    def tearDown(self):
+        for option in ("centobs_error_messages", "centobs_php_warnings"):
+            wp("option", "delete", option, check=False)
+
+    def messages(self, *a, **k):
+        e = recorded(*a, **k)[1]
+        return {name: text for name, text in e.items() if name in MESSAGES}
+
+    def test_off_by_default(self):
+        for value in (None, "0", "yes"):
+            wp("option", "delete", "centobs_error_messages", check=False) if value is None else wp("option", "update", "centobs_error_messages", value)
+            for path in ("/?test_client=1", "/?test_mail=1", "/?test_errors=user", "/?test_memory=1"):
+                with self.subTest(value=value, path=path):
+                    self.assertEqual(self.messages(path), {})
+
+    def test_one_message_of_each_kind(self):
+        self.assertEqual(self.messages("/?test_client=1"), {"fatal_message": "Client Dupont unknown, see {email}"})
+        # The first one, however many there are.
+        self.assertEqual(self.messages("/?test_errors=notice,silenced,user,key,storm"), {"warning_message": "Stock of {email} is low"})
+        self.assertEqual(self.messages("/?test_errors=key,user"), {"warning_message": "Undefined array key {quoted}"})
+        self.assertEqual(self.messages("/?test_mail=2"), {"mail_message": "Could not instantiate mail function."})
+        self.assertRegex(self.messages("/?test_memory=1")["fatal_message"], r"^Allowed memory size of \d+ bytes exhausted \(tried to allocate \d+ bytes\)$")
+        # The text of a failed call often holds the full address: never kept.
+        self.assertEqual(self.messages("/?test_call=dns,closed,tls,invalid"), {})
+
+    def test_warnings_without_their_option(self):
+        wp("option", "delete", "centobs_php_warnings")
+        self.assertEqual(self.messages("/?test_errors=user"), {})
+
+    def test_what_the_visitor_sent(self):
+        hidden = {"fatal_message": "Client {request} unknown, see {email}"}
+        path = "/?test_client=1"
+        form = {"client": "Dupont"}
+        self.assertEqual(self.messages(path + "&client=DUPONT"), hidden)
+        self.assertEqual(self.messages(path + "&client=O%27Dupont"), hidden)
+        self.assertEqual(self.messages(path, form), hidden)
+        self.assertEqual(self.messages(path, form, method="PUT"), hidden)
+        self.assertEqual(self.messages("/wp-json/x" + path[1:], json.dumps(form).encode(), {"Content-Type": "application/json"}), hidden)
+        self.assertEqual(self.messages("/Du%70ont/" + path[1:]), hidden)
+        self.assertEqual(self.messages(path, headers={"Cookie": "client=Dupont"}), hidden)
+        self.assertEqual(self.messages(path, headers={"Referer": "https://example.org/dupont"}), hidden)
+
+    def test_who_is_logged_in(self):
+        wp("user", "update", "test-editor", "--display_name=Marie Dupont")
+        try:
+            self.assertEqual(self.messages("/?test_client=1", browser=Browser().log_in("test-editor")),
+                             {"fatal_message": "Client {request} unknown, see {email}"})
+        finally:
+            wp("user", "update", "test-editor", "--display_name=test-editor")
+
+    def test_no_message_if_it_cannot_be_compared(self):
+        # Otherwise, sending one field too many would switch the protection off.
+        for data in ({f"f{n}": f"v{n}" for n in range(501)}, {"x": "y " * 33000}):
+            code, e = recorded("/?test_client=1", data)
+            self.assertEqual((code, e["fatal_class"], "fatal_message" in e), (500, "DomainException", False))
+
+    def test_no_message_if_it_cannot_be_isolated(self):
+        for path in ("/?test_previous=1", "/?test_talkative=Dupont"):
+            self.assertEqual(self.messages(path), {})
+
+    def test_message_about_a_recipient(self):
+        # Mail servers repeat the name of the account, which has no recognisable shape.
+        cases = {
+            "User jane.doe unknown": ["Jane Doe <jane.doe@example.com>"], "no mailbox JANE here": ["jane.doe@example.com"],
+            "Élodie refused": ["ÉLODIE <e@example.com>"], "x refused": None, "y refused": [["y"]], "z refused": ["a@example.com"] * 51}
+        for text, to in cases.items():
+            with self.subTest(text):
+                self.assertEqual(self.failed_mail(text, to), None)
+        self.assertEqual(self.failed_mail("Recipients failed: jane.doe@example.com", "jane.doe@example.com"), "Recipients failed: {email}")
+        self.assertEqual(self.failed_mail("Janet refused", ["jane@example.com"]), "Janet refused")
+        self.assertEqual(self.failed_mail("x" * 70000, "jane.doe@example.com"), None)
+
+    def failed_mail(self, text, to):
+        data = json.dumps([text, to])
+        return json.loads(php(f"list( $text, $to ) = json_decode( <<<'E'\n{data}\nE, true );"
+                              "do_action( 'wp_mail_failed', new \\WP_Error( 'x', $text, array( 'to' => $to ) ) );"
+                              "do_action( 'wp_mail_failed', new \\WP_Error( 'x', 'second', array( 'to' => 'b@example.com' ) ) );"
+                              "echo wp_json_encode( background_failures( false )['mail_message'] ?? null );"))
+
+    def test_odd_failure(self):
+        self.assertEqual(php("do_action( 'wp_mail_failed' ); do_action( 'wp_mail_failed', 'x' ); count_mail_failure( new \\WP_Error( 'x', array( 'x' ) ) );"
+                             "echo wp_json_encode( background_failures( false ) );"), '{"mail_failures":3}')
+
+    def test_error_still_visible_to_other_plugins(self):
+        try:
+            FatalErrors("test_other_plugins_still_see_the_error").debug()
+        finally:
+            sql(f"DELETE FROM {TABLE} WHERE data LIKE '%secret-message%'")  # Not sent by the visitor there. See the Privacy class.
 
     def test_masking_alone(self):
         shell("cat > /tmp/message-cases.php", stdin=(HERE / "message-cases.php").read_text())
@@ -2171,11 +2291,14 @@ class WithTheCollector(unittest.TestCase):
     def test_from_the_site_to_the_file(self):
         token = set_token()
         php("remember_change( 'plugin_updated', 'shop/shop.php', 'failed' );")
-        wp("option", "update", "centobs_admin_logins", "1")
+        for option in Privacy.OPTIONS:
+            wp("option", "update", option, "1")
         Browser().log_in("test-admin")
-        wp("option", "delete", "centobs_admin_logins")
-        for path in ("/hello-world/", "/", "/?test_exception=1", "/?test_call=closed", "/.env", "/wp-json/neighbour/v1/item/1/a", "/absent/") * 2:
+        for path in ("/hello-world/", "/", "/?test_exception=1", "/?test_call=closed", "/.env", "/wp-json/neighbour/v1/item/1/a", "/absent/",
+                     "/?test_client=1", "/?test_errors=key", "/?test_mail=1", "/?test_memory=1") * 2:
             visit(path)
+        for option in Privacy.OPTIONS:
+            wp("option", "delete", option)
         visit("/wp-login.php", {"log": "x", "pwd": "x"})
         wp("option", "delete", "centobs_last_state", check=False)
         time.sleep(6)
@@ -2211,6 +2334,8 @@ class WithTheCollector(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual({e["event_name"] for e in lines}, {"request", "login_failed", "site_state", "site_change", "admin_login"})
         self.assertIn("connect", [e.get("http_call_error") for e in lines])
+        self.assertLessEqual({"Client Dupont unknown, see {email}", "Undefined array key {quoted}", "Could not instantiate mail function."},
+                             {e.get(name) for e in lines for name in MESSAGES})
         self.assertIn(("shop", "failed"), [(e.get("component"), e.get("outcome")) for e in lines])
 
 
