@@ -394,6 +394,55 @@ class Pull(Base):
         self.assertEqual(self.pull(), 0)
         self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7])
 
+    def test_link_followed_by_two_dots(self):
+        (self.dir / "real" / "sub").mkdir(parents=True)
+        (self.dir / "link").symlink_to(self.dir / "real" / "sub")
+        unrelated = self.dir / "out"
+        unrelated.write_text("not ours")
+        self.output = pathlib.Path(f"{self.dir}/link/../out")  # That is real/out.
+        for _ in range(2):
+            self.assertEqual(self.pull(), 0)
+            self.assertEqual((self.ids(), unrelated.read_text()), ([1, 2, 3, 4, 5, 6, 7], "not ours"))
+        self.assertTrue((self.dir / "real" / "out").exists())
+
+    @unittest.skipIf(os.getuid() == 0, "root can read everything")
+    def test_old_output_that_cannot_be_read(self):
+        for name, closed in (("file", "old/out"), ("folder", "old")):
+            for new in ("new", "out"):  # Another name, or the same one in another folder.
+                with self.subTest(closed=name, new=new):
+                    folder = self.dir / f"{name} {new}"
+                    (folder / "old").mkdir(parents=True)
+                    self.state.unlink(missing_ok=True)
+                    self.site.events = [event(n) for n in range(1, 8)]
+                    self.output = folder / "old" / "out"
+                    self.assertEqual(self.pull(), 0)
+                    self.site.events.append(event(8))
+                    (folder / closed).chmod(0)
+                    try:
+                        if name == "file":
+                            self.assertEqual(self.pull(), 1)  # The current file: nothing can go on.
+                            self.assertIn("Permission denied", self.err.getvalue())
+                        self.output = folder / new
+                        self.assertEqual(self.pull(), 0, self.err.getvalue())
+                        self.assertIn("some events may be written again", self.err.getvalue())
+                        self.assertEqual(self.ids(), [8])
+                        self.pull()
+                        self.assertNotIn("again", self.err.getvalue())
+                    finally:
+                        (folder / closed).chmod(0o700)
+
+    def test_two_crashes_around_a_rotation(self):
+        self.site.events = [event(n) for n in range(1, 4)]
+        self.pull()
+        self.site.events = [event(n) for n in range(1, 10)]
+        self.crash()  # 4, 5 and 6 are written, not the state.
+        with mock.patch.object(collector, "MAX_OUTPUT_BYTES", self.output.stat().st_size - 1):
+            self.crash()  # The old file goes away with them.
+            self.assertEqual(self.pull(), 0)
+        old = self.output.with_name(self.output.name + ".1").read_text()
+        self.assertEqual([n for n in range(1, 10) for _ in range(old.count(f"{STREAM}-{n}\""))], [1, 2, 3, 4, 5, 6])
+        self.assertEqual(self.ids(), [7, 8, 9])
+
     def test_strange_path_in_the_state(self):
         self.pull()
         for path in (5, ["a"], "", "a\0b", "/absent/file", str(self.dir)):
