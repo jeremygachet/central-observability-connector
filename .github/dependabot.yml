@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: composer # Development tools only: the plugin has no dependency.
+    directory: /
+    schedule: { interval: monthly }
+    groups: { tools: { patterns: ["*"] } }
