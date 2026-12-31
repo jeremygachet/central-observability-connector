@@ -24,3 +24,5 @@ output.elasticsearch:
 - A data stream only accepts `op_type: create`, which refuses duplicates. In an ordinary index, set `op_type: create` yourself.
 - Map `event_name`, `route`, `threat`, `ip_reputation`, `method`, `site`, `fatal_*` and the versions as `keyword`, the counters as `long`.
 - The collector creates its files with permissions 0600: Filebeat must run as the same account, or as root.
+
+Elasticsearch and Filebeat are trademarks of Elasticsearch B.V. This project is not affiliated with or endorsed by Elastic.

@@ -17,14 +17,17 @@ Shared hosting rarely lets you install a monitoring agent. This plugin measures 
 **What it records**
 
 * For each request handled by PHP: kind of page (such as `page:post`), method, status, duration, number of database queries, memory.
-* PHP fatal errors: type, exception class, file and line. Never the message.
+* PHP fatal errors: type, exception class, line, and file, which includes the folder name of the plugin or theme. Never the message.
 * Number of failed logins, without the name that was tried.
 * Category of a well-known attack recognised in the address (such as `sql_injection`). Nothing is blocked.
-* At most once an hour, during a pull: versions, number of pending updates, late scheduled tasks.
+* If you turn the list of malicious addresses on: the word `malicious` or `suspicious` when the address of the visitor is on it.
+* At most once an hour, during a pull: versions, folder name of the active theme, number of plugins, pending updates and late scheduled tasks, name of a page cache plugin.
 
 **What it never records**
 
 Page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token, submitted content, text of error messages. The address, the IP address and the browser name are compared in memory, then forgotten.
+
+Technical names chosen by your developers can appear: post types, namespaces of REST routes, theme and plugin folders, PHP files and exception classes.
 
 **What it cannot see**
 
@@ -45,20 +48,25 @@ The site must use HTTPS. Multisite, SQLite, 32-bit PHP and plugins that replace 
 
 By default the plugin contacts no external service.
 
-If an administrator ticks "Compare visitors' IP addresses with public lists of malicious addresses", the site downloads two lists once a day, and again after 1, 3, 9 then 23 hours if a download fails. Unticking the box stops the downloads and deletes the lists.
+If an administrator ticks "Compare visitors' IP addresses with a public list of malicious addresses", the site downloads this list once a day, and again after 1, 3, 9 then 23 hours if a download fails. Unticking the box stops the downloads and deletes the list.
 
-What is sent: an ordinary download request. The services see the IP address of your server, the time, the name `central-observability-connector` and the version label (ETag) of the list already held. They receive neither the address of your site nor anything about your visitors: the comparison happens on your server.
+What is sent: an ordinary download request. GitHub sees the IP address of your server, the time, the name `central-observability-connector` and the version label (ETag) of the list already held. It receives neither the address of your site nor anything about your visitors: the comparison happens on your server.
 
 * **IPsum**, a list of IP addresses, downloaded from raw.githubusercontent.com, a service of GitHub: [project](https://github.com/stamparm/ipsum), [GitHub terms of service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service), [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
-* **DROP**, lists of IP ranges, downloaded from www.spamhaus.org, (c) The Spamhaus Project SLU: [project](https://www.spamhaus.org/blocklists/do-not-route-or-peer/), [terms of use](https://www.spamhaus.org/blocklists/drop-fair-use-policy/), [privacy notice](https://www.spamhaus.org/privacy-notice/). By ticking the box you accept these terms.
 
-This plugin is not affiliated with any of these projects.
+IPsum is published under the Unlicense. It is compiled from more than 30 public blocklists, whose own terms may differ: the project page links to them.
+
+This plugin is not affiliated with IPsum or GitHub.
 
 == Frequently Asked Questions ==
 
 = The collector gets a 404. Why? =
 
 The route only exists for a request in HTTPS that carries the right token. Otherwise WordPress gives its usual 404. Check the fingerprint in Settings > Observability, then the next question.
+
+= The collector gets a 401. Why? =
+
+Another plugin closes the REST API to anonymous visitors. Allow the route `/central-observability-connector/v1/events` in it. The route checks the token itself.
 
 = HTTPS behind a proxy =
 
@@ -72,7 +80,7 @@ They are deleted at the first cleanup after 3 days. Cleanup runs at each pull, o
 
 = What happens when I deactivate or delete the plugin? =
 
-Deactivating empties the table and keeps the settings. If the table stays locked for more than five seconds, by a backup for example, a page or a WP-CLI message says so, and the table is emptied when you activate the plugin again. Deleting the plugin removes its table, options, tasks and files.
+Deactivating empties the table and keeps the settings. If the table stays locked for more than five seconds, by a backup for example, a page or a WP-CLI message says so, and the table is emptied when you activate the plugin again. WordPress refuses to delete the plugin while the table is locked. Deleting the plugin removes its table, options, tasks and files.
 
 = Can it slow down my site? =
 
@@ -80,7 +88,7 @@ Each request adds one short database write at its very end. If another process l
 
 = Can a plugin's REST routes reveal names? =
 
-The full model of a route is kept only for routes that WordPress itself declares. For the others only the namespace is kept, for example `rest:/shop/v3/{...}`. The filters `centobs_trusted_rest_namespaces` and `centobs_rest_namespace_name` change this.
+The full model of a route is kept only for routes that WordPress itself declares. For the others only the namespace is kept, for example `rest:/shop/v3/{...}`. A path that a plugin adds under a WordPress route, such as `/wp/v2/posts/smith`, is not told apart and can be recorded in full. The filters `centobs_trusted_rest_namespaces` and `centobs_rest_namespace_name` change this.
 
 == Changelog ==
 

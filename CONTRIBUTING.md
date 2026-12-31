@@ -14,7 +14,7 @@ Bug reports and pull requests are welcome. For a large change, please open an is
 
 ## Tests
 
-You need Docker, Python 3.12 or later, `rsync` and `zip`.
+You need Docker, Python 3.12 or later, Git, `rsync` and `zip`. The zip only contains files that Git tracks: `git add` a new one first.
 
 ```sh
 python3 -m unittest discover -s tests -p test_collector.py   # collector alone, 30 seconds
@@ -48,4 +48,4 @@ Then complete `languages/central-observability-connector-fr_FR.po` and run it ag
 ## Release
 
 1. Change the version in `central-observability-connector.php` (twice), `readme.txt` and `CHANGELOG.md`. A test compares them.
-2. Push a tag `v<version>`. The workflow builds the zip and its checksum, and creates a draft release.
+2. Push a tag `v<version>`. The workflow runs the whole CI, then builds the zip and its checksum, and creates a draft release.

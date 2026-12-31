@@ -27,11 +27,11 @@ overwrite the events of another.
 | `memory_peak_mb` | number | Peak memory of PHP |
 | `fatal` | boolean | PHP stopped on an error |
 | `fatal_type` | text | Only if `fatal`: `E_ERROR`, `E_PARSE`… |
-| `fatal_class` | text | Only if `fatal` and certain: class of the exception |
-| `fatal_file` | text | Only if `fatal`: file relative to `wp-content` or WordPress, `other` or `outside` |
+| `fatal_class` | text | Only if `fatal` and certain: class of the exception. Absent when the exception has a previous one |
+| `fatal_file` | text | Only if `fatal`: file relative to `wp-content` or WordPress, `other` (also for `cache`, `tmp` and `uploads` folders) or `outside` |
 | `fatal_line` | integer | Only if `fatal` |
 | `threat` | text | Only if an attack is recognised: `sql_injection`, `code_injection`, `path_traversal`, `xss`, `webshell`, `jndi`, `enumeration`, `scanner` |
-| `ip_reputation` | text | Only if the address is listed: `malicious` (IPsum score of 3 or more, or DROP) or `suspicious` (score 1 or 2) |
+| `ip_reputation` | text | Only if the address is listed: `malicious` (IPsum score of 3 or more) or `suspicious` (score 1 or 2) |
 
 `route` is one of: `front`, `page`, `page:<post type>`, `archive`, `search`, `feed`, `sitemap`, `robots`, `favicon`, `404`, `login`,
 `admin`, `ajax`, `cron`, `xmlrpc`, `other`, `rest:<model>`, `rest:/<namespace>/{...}` (path hidden), `rest:unknown` (no such route).
@@ -45,7 +45,7 @@ overwrite the events of another.
 
 | Field | Type | Content |
 |---|---|---|
-| `wp_version`, `php_version`, `theme`, `theme_version` | text | |
+| `wp_version`, `php_version`, `theme`, `theme_version` | text | `theme` is the name of its folder |
 | `plugins_active`, `plugins_installed` | integer | |
 | `updates_core` (0 or 1), `updates_plugins`, `updates_themes` | integer | Pending updates known to WordPress |
 | `failed_logins` | integer | Over the period |
@@ -54,7 +54,7 @@ overwrite the events of another.
 | `page_cache` | text | Cache plugin recognised, `other` or `none` |
 | `buffer_rows` | integer | Rows waiting in the site |
 | `buffer_dropped` | integer | Events deleted before they were pulled, since the previous state. An estimate based on row numbers |
-| `ip_list_age_h` | integer | Only if the lists were downloaded: age in hours |
+| `ip_list_age_h` | integer | Only if the list was downloaded: age in hours |
 
 ## Changes
 

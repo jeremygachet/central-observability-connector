@@ -17,10 +17,16 @@ nombre de connexions ratées, catégorie d'une attaque reconnue et, une fois par
 
 **Jamais enregistré ni transmis :** adresse de la page, paramètres, slug, mots cherchés, adresse IP, navigateur, page d'origine, cookies,
 nom d'utilisateur, e-mail, jeton, contenu envoyé, texte des messages d'erreur. L'adresse de la page, l'adresse IP et le navigateur sont
-comparés en mémoire, puis oubliés. Rien n'est bloqué.
+comparés en mémoire, puis oubliés : seuls restent une catégorie ou le mot `malicious` ou `suspicious`. Rien n'est bloqué.
 
-Deux noms propres à votre site peuvent apparaître : le nom technique d'un type de contenu (`page:book`) et l'espace de noms des routes
-REST d'une extension (`rest:/shop/v3/{...}`).
+Quelques noms choisis par vous ou vos développeurs peuvent apparaître :
+
+- le nom technique d'un type de contenu (`page:book`) ;
+- l'espace de noms des routes REST d'une extension (`rest:/shop/v3/{...}`). La suite du chemin est masquée. **Un chemin ajouté par une
+  extension sous une route de WordPress, comme `/wp/v2/posts/dupont`, ne se distingue pas de WordPress et peut être enregistré en entier** ;
+- le nom du dossier de votre thème ;
+- après une erreur fatale, la classe de l'exception et le fichier de l'extension ou du thème, comme `plugins/boutique-dupont/panier.php`.
+  Un fichier placé dans un dossier `cache`, `tmp` ou `uploads` est noté `other`.
 
 ## Installer
 
@@ -45,7 +51,7 @@ demande Python 3.12 ou plus, sous Linux ou macOS.
    ```
 
 Prévoyez une relance automatique : le collecteur réessaie si le site ne répond pas, mais s'arrête si le disque est plein. Il reprend
-ensuite où il en était. Les options du collecteur et de l'extension sont décrites dans le [README anglais](README.md#collector-options).
+ensuite où il en était. Donnez à chaque site ses propres fichiers d'état et de sortie. Les options du collecteur et de l'extension sont décrites dans le [README anglais](README.md#collector-options).
 
 Si un relais (CDN, répartiteur) reçoit le HTTPS et parle en HTTP au site, le relevé obtient un 404 : voyez
 [HTTPS behind a proxy](README.md#https-behind-a-proxy).
@@ -55,8 +61,10 @@ Si un relais (CDN, répartiteur) reçoit le HTTPS et parle en HTTP au site, le r
 - **Ce que le serveur web sert sans PHP n'est pas vu :** pages en cache, images, fichiers. Avec un cache de pages, la plupart des visites
   manquent donc.
 - `threat` est un indice, pas une preuve. Seuls les 4 096 premiers caractères de l'adresse et le nom du navigateur sont examinés.
-- Les listes d'adresses malveillantes sont **désactivées par défaut**. Une fois la case cochée, votre serveur contacte GitHub et Spamhaus une
-  fois par jour. Ils voient l'adresse IP du serveur, pas celles des visiteurs.
+- La liste d'adresses malveillantes est **désactivée par défaut**. Une fois la case cochée, votre serveur contacte GitHub une fois par
+  jour. GitHub voit l'adresse IP du serveur, pas celles des visiteurs.
+- Un site piraté peut envoyer jusqu'à 100 000 événements par relevé, sans limite quotidienne : prévoyez un quota ou une alerte dans votre
+  outil de supervision.
 - Les mesures sont effacées **au premier ménage après 3 jours** : à chaque relevé, chaque jour par WP-Cron, et après une écriture sur cent.
   Sans visite, relevé ni WP-Cron, elles restent plus longtemps.
 - Désactiver l'extension vide la table. Si une sauvegarde la verrouille plus de cinq secondes, un message le dit, et les mesures restent
@@ -64,4 +72,5 @@ Si un relais (CDN, répartiteur) reçoit le HTTPS et parle en HTTP au site, le r
 
 Les autres limites sont dans le [README anglais](README.md#limits). Pour signaler une faille : [SECURITY.md](SECURITY.md).
 
-Licence : [GPL-2.0-or-later](LICENSE).
+Licence : [GPL-2.0-or-later](LICENSE). Elasticsearch est une marque d'Elasticsearch B.V. Ce projet n'est ni affilié à Elastic, ni approuvé
+par cette société ou par les autres projets cités.

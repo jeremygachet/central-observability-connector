@@ -17,14 +17,12 @@ detection rules was used.
 | `enumeration` | WordPress: [users in the REST API](https://developer.wordpress.org/rest-api/reference/users/), [query variables](https://codex.wordpress.org/WordPress_Query_Vars), [wp-config.php](https://developer.wordpress.org/advanced-administration/wordpress/wp-config/) |
 | `scanner` | Name each tool gives itself: [Nmap](https://nmap.org/nsedoc/lib/http.html), [sqlmap](https://github.com/sqlmapproject/sqlmap/wiki/Usage), [ffuf](https://github.com/ffuf/ffuf); the others are common knowledge |
 
-## Lists of addresses
+## List of addresses
 
-This repository and the zip contain no list. If the administrator turns the option on, the site downloads them once a day.
+This repository and the zip contain no list. If the administrator turns the option on, the site downloads it once a day.
 
-- **DROP**: (c) The Spamhaus Project SLU, [project](https://www.spamhaus.org/blocklists/do-not-route-or-peer/),
-  [terms of use](https://www.spamhaus.org/blocklists/drop-fair-use-policy/). The copyright notice and the date of the list in use are
-  shown on the settings page.
-- **IPsum**: Miroslav Stampar, [project](https://github.com/stamparm/ipsum), under the
-  [Unlicense](https://github.com/stamparm/ipsum/blob/master/LICENSE).
+**IPsum**: Miroslav Stampar, [project](https://github.com/stamparm/ipsum). Its repository is under the
+[Unlicense](https://github.com/stamparm/ipsum/blob/master/LICENSE). The list is compiled from more than 30 public blocklists, linked from
+the project page, whose own terms may differ: we have not checked them.
 
-This project is not affiliated with, or endorsed by, any of them.
+This project is not affiliated with, or endorsed by, IPsum or GitHub.
