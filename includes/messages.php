@@ -18,11 +18,12 @@ const MESSAGE_CHARS          = 300;
 const MESSAGE_BYTES          = 1048576; // Above, there is no message.
 const EXAMINED_MESSAGE_BYTES = 4000;
 // Above these limits there is no message either: otherwise, sending one field too many would switch the comparison off.
-const KNOWN_VALUES = 500;
-const KNOWN_BYTES  = 65536;
-const FOLDED_BYTES = 524288; // One character can become eighteen.
-const WORD_BYTES   = 64; // A longer word is hidden without being compared: the cost of comparing grows with the cube of its length.
-const KNOWN_SPANS  = 5000; // Values that overlap can be found many thousand times: above, there is no message.
+const KNOWN_VALUES     = 500;
+const KNOWN_BYTES      = 65536;
+const FOLDED_BYTES     = 524288; // One character can become eighteen.
+const MAX_KEPT_REQUEST = 262144; // Half of MAX_EXAMINED_BYTES, as hosts are compared with the request twice.
+const WORD_BYTES       = 64; // A longer word is hidden without being compared: the cost of comparing grows with the cube of its length.
+const KNOWN_SPANS      = 5000; // Values that overlap can be found many thousand times: above, there is no message.
 // Twice the most that was measured, 4.1 MB for the values and the message together; without KNOWN_SPANS it would be 33 MB. Running out of memory a second time would stop PHP before the shutdown functions of other plugins.
 const LEAST_FREE_MEMORY = 8388608;
 
@@ -375,6 +376,12 @@ function render_masked( string $text, array $spans ): string {
 	return trim( $result . $first( substr( $text, $at ), $room ) );
 }
 
+/** Whether too little memory is left to compare anything, as after a memory error. */
+function memory_is_short(): bool {
+	$limit = wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) );
+	return $limit > 0 && $limit - memory_get_usage( true ) < LEAST_FREE_MEMORY;
+}
+
 /**
  * The text of an error without what may be personal, 300 characters at most, or null: record no message.
  *
@@ -389,8 +396,7 @@ function mask_message( string $text, ?array $known = null ): ?string {
 		if ( null === $text || 1 === preg_match( FIXED_SENTENCES, $text ) ) {
 			return $text;
 		}
-		$limit = wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) );
-		if ( $limit > 0 && $limit - memory_get_usage( true ) < LEAST_FREE_MEMORY ) {
+		if ( memory_is_short() ) {
 			return null;
 		}
 		$known ??= known_request_values();
@@ -465,17 +471,32 @@ function address_values( string $address ): array {
 }
 
 /**
+ * Size of the texts in some values, at any depth, plus 64 bytes for each value.
+ *
+ * @param array<int|string, mixed> $values Values or arrays of values.
+ */
+function size_of_values( array $values ): int {
+	$size = 0;
+	foreach ( $values as $value ) {
+		$size += 64 + ( is_array( $value ) ? size_of_values( $value ) : ( is_string( $value ) ? strlen( $value ) : 0 ) );
+	}
+	return $size;
+}
+
+/**
  * The request as PHP received it: $_GET, $_POST, $_COOKIE, $_FILES and $_SERVER. Other plugins change these, or empty them once a form
- * is handled, and a value must be recognised even then. In memory only; PHP shares the texts, so this copy costs very little.
+ * is handled, and a value must be recognised even then. In memory only. Null if it is too large: WordPress soon replaces the values by
+ * others, with slashes, and this copy would then double the memory of a large form. Nothing can be shown for certain in that case.
  *
  * @param bool $keep True to keep the current one, once, when this plugin is loaded.
- * @return array<int, array<int|string, mixed>>
+ * @return array<int, array<int|string, mixed>>|null
  */
-function original_request( bool $keep = false ): array {
+function original_request( bool $keep = false ): ?array {
 	static $original = array( array(), array(), array(), array(), array() );
 	if ( $keep ) {
 		// phpcs:ignore WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- only compared with a text, to hide what it contains.
 		$original = array( $_GET, $_POST, $_COOKIE, $_FILES, $_SERVER );
+		$original = size_of_values( $original ) > MAX_KEPT_REQUEST ? null : $original;
 	}
 	return $original;
 }
@@ -488,10 +509,14 @@ function original_request( bool $keep = false ): array {
  * @return string[]|null
  */
 function known_request_values( ?string $body = null ): ?array {
+	$original = original_request();
+	if ( null === $original ) {
+		return null;
+	}
 	try {
 		// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- the raw values are only compared with a text, to hide them.
 		$sources = array();
-		foreach ( array( original_request(), array( $_GET, $_POST, $_COOKIE, $_FILES, $_SERVER ) ) as list( $get, $post, $cookies, $files, $server ) ) {
+		foreach ( array( $original, array( $_GET, $_POST, $_COOKIE, $_FILES, $_SERVER ) ) as list( $get, $post, $cookies, $files, $server ) ) {
 			$server = array_filter( $server, 'is_string' );
 			array_push( $sources, $get, $post, $cookies, array_intersect_key( $server, array_flip( VISITOR_HEADERS ) ) );
 			foreach ( $files as $file ) {

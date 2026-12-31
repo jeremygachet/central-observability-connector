@@ -157,10 +157,14 @@ function host_sent_by_visitor( string $host, string $own ): bool {
 	if ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) {
 		return true; // Anybody can send a pingback, and its XML can write a name in many ways.
 	}
+	$original = original_request();
+	if ( null === $original || memory_is_short() ) {
+		return true;
+	}
 	// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- only compared in memory; cleaning the values would hide a match.
 	$body = (string) file_get_contents( 'php://input', false, null, 0, MAX_EXAMINED_BODY + 1 );
 	$sent = array( $body );
-	foreach ( array( original_request(), array( $_GET, $_POST, $_COOKIE, array(), $_SERVER ) ) as list( $get, $post, $cookies, , $server ) ) {
+	foreach ( array( $original, array( $_GET, $_POST, $_COOKIE, array(), $_SERVER ) ) as list( $get, $post, $cookies, , $server ) ) {
 		$headers = array_filter( $server, fn( $name ) => str_starts_with( (string) $name, 'HTTP_' ), ARRAY_FILTER_USE_KEY );
 		array_push( $sent, $server['REQUEST_URI'] ?? '', $get, $post, $cookies, $headers );
 	}
