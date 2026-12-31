@@ -43,10 +43,12 @@ function set_ip_list_enabled( bool $enabled ): void {
 	}
 	wp_clear_scheduled_hook( 'centobs_update_ip_list' );
 	delete_option( 'centobs_ip_list' );
-	if ( is_file( ip_list_file() ) ) {
-		wp_delete_file( ip_list_file() );
-	}
 	delete_option( 'centobs_ip_list_file' );
+	foreach ( '' !== data_dir() && is_dir( data_dir() ) ? (array) scandir( data_dir() ) : array() as $name ) {
+		if ( str_starts_with( (string) $name, 'reputation-' ) ) {
+			wp_delete_file( data_dir() . "/$name" );
+		}
+	}
 }
 
 /**
@@ -96,6 +98,9 @@ function update_ip_list( bool $force = false ): string {
 	} catch ( \Throwable $e ) {
 		$result = 'unexpected_error';
 	}
+	if ( 'disabled' === $result ) {
+		return $result;
+	}
 	$status['result'] = $result;
 	$GLOBALS['wpdb']->check_connection( false ); // MySQL may have hung up during the download.
 	with_short_waits( fn() => save_option( 'centobs_ip_list', $status ) );
@@ -119,6 +124,7 @@ function build_ip_list( array $status ): array {
 	try {
 		$etag = download_list( IPSUM_URL, IPSUM_MAX_BYTES, $download, $usable ? (string) ( $status['etag'] ?? '' ) : '' );
 		if ( null === $etag ) { // Unchanged: the file in use counts as new.
+			check_list_is_still_wanted();
 			if ( ! touch( ip_list_file() ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_touch -- WP_Filesystem is not loaded by scheduled tasks.
 				throw new \DomainException( 'folder_not_writable' );
 			}
@@ -130,6 +136,7 @@ function build_ip_list( array $status ): array {
 				throw new \DomainException( 'too_short' );
 			}
 			sort( $entries, SORT_STRING );
+			check_list_is_still_wanted();
 			write_ip_list( 'CENTOBS1' . pack( 'N', $count ) . implode( '', $entries ) );
 			$status['count'] = $count;
 			$status['etag']  = $etag;
@@ -142,6 +149,21 @@ function build_ip_list( array $status ): array {
 	$status['updated']  = time();
 	$status['failures'] = 0;
 	return $status;
+}
+
+/**
+ * Stops if the box was unticked during the download. Reads the database: the options in memory date from before.
+ *
+ * @throws \DomainException If the list is not wanted any more.
+ */
+function check_list_is_still_wanted(): void {
+	global $wpdb;
+	$wpdb->check_connection( false ); // MySQL may have hung up during the download.
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- see above.
+	$name = $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $wpdb->options, 'centobs_ip_list_file' ) );
+	if ( get_option( 'centobs_ip_list_file' ) !== $name ) {
+		throw new \DomainException( 'disabled' );
+	}
 }
 
 /** Whether the file in use is recent and undamaged. */
