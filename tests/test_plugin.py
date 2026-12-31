@@ -1,6 +1,8 @@
 """Tests of the plugin on a real WordPress. To be run by tests/run.sh."""
+import base64
 import concurrent.futures
 import hashlib
+import io
 import json
 import pathlib
 import re
@@ -11,8 +13,9 @@ import tempfile
 import time
 import unittest
 import urllib.parse
+import zipfile
 
-from bench import HERE, SLUG, TABLE, URL, Browser, add_rows, compose, count_rows, events, last_id, lock, php, shell, sql, timed, wp
+from bench import HERE, SLUG, TABLE, URL, Browser, add_rows, compose, count_rows, events, last_id, lock, php, shell, sql, test_password, timed, wp
 
 PULL = f"/wp-json/{SLUG}/v1/events"
 SETTINGS = f"/wp-admin/options-general.php?page={SLUG}"
@@ -33,6 +36,14 @@ def recorded(path, *a, browser=visit, **k):
     found = events(before)
     assert len(found) == 1, f"{path}: {len(found)} event(s) instead of one"
     return code, found[0]
+
+
+def changes(after):
+    """Site changes recorded since a row, as (change, component, outcome)."""
+    found = [e for e in events(after) if e["event_name"] == "site_change"]
+    for e in found:
+        assert set(e) <= {"schema_version", "@timestamp", "event_name", "change", "component", "outcome"}, e
+    return [(e["change"], e.get("component"), e.get("outcome")) for e in found]
 
 
 def set_token():
@@ -435,7 +446,8 @@ class OutgoingCalls(unittest.TestCase):
         self.assertEqual(self.summary("chosen", "&test_call_host=" + name.upper()), hidden)
         self.assertEqual(self.summary("chosen", "&test_call_host=" + "".join(f"%{ord(c):02x}" for c in name)), hidden)
         self.assertEqual(self.summary("chosen", data={"test_call_host": name}), hidden)
-        self.assertEqual(self.summary("json", data=json.dumps({"host": name}).replace("j", "\\u006a").encode(), headers={"Content-Type": "application/json"}), hidden)
+        body = json.dumps({"host": name}).replace("j", "\\u006a").encode()
+        self.assertEqual(self.summary("json", data=body, headers={"Content-Type": "application/json"}), hidden)
         for headers in ({"Cookie": "a=nowhere.invalid"}, {"Referer": "https://nowhere.invalid/x"}, {"X-Any": "nowhere.invalid"}):
             self.assertEqual(self.summary("dns", headers=headers), hidden)
         # A visitor who sends too much does not switch the protection off.
@@ -444,9 +456,11 @@ class OutgoingCalls(unittest.TestCase):
         self.assertEqual(self.summary("closed", "&x=mydb")[2], "db")
 
     def test_host_as_recorded(self):
-        ip = ("203.0.113.77", "203.0.113.77.", "[2001:db8::7]", "3405803853", "0xcb007147", "0xCB.0.0x71.0x4d", "203.0.113.0x4d", "0313.0.0161.0115", "203.29005", "1.0x")
+        ip = ("203.0.113.77", "203.0.113.77.", "[2001:db8::7]",
+              "3405803853", "0xcb007147", "0xCB.0.0x71.0x4d", "203.0.113.0x4d", "0313.0.0161.0115", "203.29005", "1.0x")
         cases = {
-            **dict.fromkeys(ip, "ip"), "API.Example.com": "api.example.com", "api.example.com.": "api.example.com", "s3.eu-west-3.amazonaws.com": "s3.eu-west-3.amazonaws.com",
+            **dict.fromkeys(ip, "ip"), "API.Example.com": "api.example.com", "api.example.com.": "api.example.com",
+            "s3.eu-west-3.amazonaws.com": "s3.eu-west-3.amazonaws.com",
             "203.0.113.77.nip.io": "{redacted}.{redacted}.{redacted}.{redacted}.nip.io", "client-12345.example.com": "{redacted}.example.com",
             "9f8e7d6c5b4a39281706abcdef.example.com": "{redacted}.example.com", "abcdefabcdefabcdef1.example.com": "{redacted}.example.com",
             "a" * 41 + ".example.com": "{redacted}.example.com", "a" * 64 + ".example.com": None, "a_b.example.com": "a_b.example.com",
@@ -468,12 +482,240 @@ class OutgoingCalls(unittest.TestCase):
             e = recorded("/")[1]
             self.assertTrue(0 < e["db_ms"] <= e["duration_ms"], e)
             # Query Monitor adds its own keys to each query. Another plugin may leave anything there.
-            for queries, expected in (("array( array( 'SELECT 1', 0.25, 'f', 1.5, array(), 'trace' => 1, 'result' => 2 ), array( 'SELECT 2', 0.5 ) )", {"db_ms": 750}),
-                                      ("array( 'x', array( 'SELECT 1' ), array( 'SELECT 1', 'y' ), array( 'SELECT 1', -5 ) )", {"db_ms": 0}), ("array()", []), ("null", [])):
+            cases = {
+                "array( array( 'SELECT 1', 0.25, 'f', 1.5, array(), 'trace' => 1, 'result' => 2 ), array( 'SELECT 2', 0.5 ) )": {"db_ms": 750},
+                "array( 'x', array( 'SELECT 1' ), array( 'SELECT 1', 'y' ), array( 'SELECT 1', -5 ) )": {"db_ms": 0}, "array()": [], "null": []}
+            for queries, expected in cases.items():
                 self.assertEqual(json.loads(php(f"$wpdb->queries = {queries}; echo wp_json_encode( database_time() );")), expected)
         finally:
             wp("config", "delete", "SAVEQUERIES")
             time.sleep(3)
+
+
+class SiteChanges(unittest.TestCase):
+    PACKAGES = "/var/www/html/wp-content/test-packages"
+
+    @classmethod
+    def setUpClass(cls):
+        shell(f"mkdir -p {cls.PACKAGES}")
+        for name, files in {
+            "shop": {"shop/shop.php": "<?php /** Plugin Name: Shop */"},
+            "mall": {"mall/mall.php": "<?php /** Plugin Name: Mall */"},
+            "a-theme": {"a-theme/style.css": "/* Theme Name: A theme */", "a-theme/index.php": "<?php"},
+        }.items():
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as z:
+                for file, text in files.items():
+                    z.writestr(file, text)
+            shell(f"base64 -d > {cls.PACKAGES}/{name}.zip", stdin=base64.b64encode(data.getvalue()).decode())
+
+    @classmethod
+    def tearDownClass(cls):
+        wp("plugin", "deactivate", "shop", "mall", check=False)
+        wp("plugin", "delete", "shop", "mall", check=False)
+        wp("theme", "delete", "a-theme", check=False)
+        for user in ("new-admin", "second-admin"):
+            wp("user", "delete", user, "--yes", check=False)
+        shell(f"rm -rf {cls.PACKAGES}")
+
+    def setUp(self):
+        self.before = last_id()
+
+    def seen(self):
+        found = changes(self.before)
+        self.before = last_id()
+        return found
+
+    def install(self, *names):
+        for name in names:
+            wp("plugin", "install", f"{self.PACKAGES}/{name}.zip", "--force")
+        self.before = last_id()
+
+    def test_plugin_with_wp_cli(self):
+        wp("plugin", "delete", "shop", check=False)
+        self.before = last_id()
+        wp("plugin", "install", f"{self.PACKAGES}/shop.zip")
+        self.assertEqual(self.seen(), [("plugin_installed", "shop", "ok")])
+        wp("plugin", "install", f"{self.PACKAGES}/shop.zip", check=False)  # Its folder already exists.
+        self.assertIn(self.seen(), ([("plugin_installed", None, "failed")], []))
+        before = last_id()
+        wp("plugin", "activate", "shop")
+        self.assertEqual([e["event_name"] for e in events(before)], ["site_change"])  # No "request" for a command.
+        self.assertEqual(self.seen(), [("plugin_activated", "shop", None)])
+        wp("plugin", "deactivate", "shop")
+        self.assertEqual(self.seen(), [("plugin_deactivated", "shop", None)])
+        wp("plugin", "delete", "shop")
+        self.assertIn(self.seen(), ([("plugin_deleted", "shop", "ok")], []))  # Some versions of WP-CLI delete the folder themselves.
+
+    def test_plugin_in_the_administration(self):
+        self.install("shop")
+        admin = Browser().log_in("test-admin")
+        page = admin("/wp-admin/plugins.php")[2]
+        link = re.search(r'href="(plugins\.php\?action=activate[^"]*shop[^"]*)"', page)[1].replace("&amp;", "&")
+        before = self.before = last_id()
+        self.assertEqual(admin("/wp-admin/" + link)[0], 302)
+        self.assertEqual([e["event_name"] for e in events(before)], ["request", "site_change"])
+        self.assertEqual(self.seen(), [("plugin_activated", "shop", None)])
+        php("deactivate_plugins( 'shop/shop.php' );")
+        self.assertEqual(self.seen(), [("plugin_deactivated", "shop", None)])
+        php("require_once ABSPATH . 'wp-admin/includes/file.php'; delete_plugins( array( 'shop/shop.php' ) );")
+        self.assertEqual(self.seen(), [("plugin_deleted", "shop", "ok")])
+
+    def upgrade(self, kind, packages, single=False):
+        """Updates from local packages, as WordPress does; returns the changes recorded."""
+        full_name = lambda n: f"{n}/{n}.php" if kind == "plugin" else n
+        names = [full_name(n) for n in packages]
+        response = {full_name(n): {"slug": n, "theme": n, "package": f"{self.PACKAGES}/{p}.zip", "new_version": "2"} for n, p in packages.items() if p}
+        cast = "(object)" if kind == "plugin" else ""
+        php(f"""
+            require_once ABSPATH . 'wp-admin/includes/admin.php';
+            require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+            $updates = (object) array( 'response' => array_map( fn( $u ) => {cast} $u, json_decode( '{json.dumps(response)}', true ) ) );
+            add_filter( 'pre_site_transient_update_{kind}s', fn() => $updates );
+            $names    = json_decode( '{json.dumps(names)}', true );
+            $upgrader = new \\{kind.title()}_Upgrader( new \\Automatic_Upgrader_Skin() );
+            {'$upgrader->upgrade( $names[0] );' if single else '$upgrader->bulk_upgrade( $names );'}""")
+        return self.seen()
+
+    def test_plugin_updates(self):
+        self.install("shop", "mall")
+        self.assertEqual(self.upgrade("plugin", {"shop": "shop"}), [("plugin_updated", "shop", "ok")])
+        self.assertEqual(self.upgrade("plugin", {"shop": "shop"}, single=True), [("plugin_updated", "shop", "ok")])
+        self.assertEqual(self.upgrade("plugin", {"shop": "absent"}), [("plugin_updated", "shop", "failed")])
+        # WordPress only gives the last result.
+        self.assertEqual(self.upgrade("plugin", {"shop": "absent", "mall": "mall"}), [("plugin_updated", "shop", None), ("plugin_updated", "mall", None)])
+        # Already up to date: nothing happened.
+        self.assertEqual(self.upgrade("plugin", {"shop": None}), [])
+
+    def test_themes(self):
+        current = wp("option", "get", "stylesheet")
+        wp("theme", "install", f"{self.PACKAGES}/a-theme.zip")
+        self.assertEqual(self.seen(), [("theme_installed", "a-theme", "ok")])
+        self.assertEqual(self.upgrade("theme", {"a-theme": "a-theme"}), [("theme_updated", "a-theme", "ok")])
+        self.assertEqual(self.upgrade("theme", {"a-theme": "absent"}), [("theme_updated", "a-theme", "failed")])
+        self.assertEqual(self.upgrade("theme", {"a-theme": None}), [])
+        try:
+            wp("theme", "activate", "a-theme")
+            self.assertEqual(self.seen(), [("theme_switched", "a-theme", None)])
+        finally:
+            wp("theme", "activate", current)
+        self.assertEqual(self.seen(), [("theme_switched", current, None)])
+        php("require_once ABSPATH . 'wp-admin/includes/admin.php'; delete_theme( 'a-theme' );")
+        self.assertEqual(self.seen(), [("theme_deleted", "a-theme", "ok")])
+
+    def test_wordpress_itself(self):
+        finished = "note_upgrade( new \\stdClass(), array( 'action' => 'update', 'type' => 'core' ) );"
+        php(finished)
+        self.assertEqual(self.seen(), [("core_updated", None, "failed")])
+        php("remove_all_actions( '_core_updated_successfully' ); do_action( '_core_updated_successfully', '7.2' );" + finished)
+        self.assertEqual(self.seen(), [("core_updated", None, "ok")])
+        # Translations come with every update.
+        php("note_upgrade( new \\stdClass(), array( 'action' => 'update', 'type' => 'translation', 'bulk' => true ) );")
+        self.assertEqual(self.seen(), [])
+
+    def test_new_administrator(self):
+        added = [("administrator_added", None, None)]
+        php("wp_insert_user( array( 'user_login' => 'new-admin', 'user_pass' => 'x', 'role' => 'administrator' ) );")
+        self.assertEqual(self.seen(), added)
+        user = "$user = new \\WP_User( get_user_by( 'login', 'new-admin' )->ID ); "
+        php(user + "$user->set_role( 'administrator' );")  # Already is.
+        php(user + "$user->set_role( 'editor' ); $user->add_role( 'author' );")
+        self.assertEqual(self.seen(), [])
+        php(user + "$user->add_role( 'administrator' );")
+        self.assertEqual(self.seen(), added)
+        php(user + "$user->set_role( 'editor' ); $user->set_role( 'administrator' );")
+        self.assertEqual(self.seen(), added)
+
+    def test_file_editor(self):
+        admin, editor = Browser().log_in("test-admin"), Browser().log_in("test-editor")
+        fields = {"action": "edit-theme-plugin-file", "plugin": "neighbour-plugin/neighbour-plugin.php", "file": "neighbour-plugin/server.php",
+                  "newcontent": "x"}
+        self.before = last_id()
+        for browser in (editor, visit):
+            browser("/wp-admin/admin-ajax.php", fields)
+            browser("/wp-admin/plugin-editor.php", fields)
+        self.assertEqual(self.seen(), [])
+        admin("/wp-admin/admin-ajax.php", fields)  # Refused for lack of a nonce, but asked for.
+        self.assertEqual(self.seen(), [("file_editor_used", "neighbour-plugin", None)])
+        admin("/wp-admin/plugin-editor.php", fields)
+        self.assertEqual(self.seen(), [("file_editor_used", "neighbour-plugin", None)])
+        theme = wp("option", "get", "stylesheet")
+        self.before = last_id()
+        admin("/wp-admin/theme-editor.php", {"theme": theme, "file": "style.css", "newcontent": "x"})
+        self.assertEqual(self.seen(), [("file_editor_used", theme, None)])
+        # A name that is not on the site comes from the request alone.
+        for name in ("jane-doe/x.php", "../../jane-doe", "", "."):
+            admin("/wp-admin/admin-ajax.php", {**fields, "plugin": name})
+            self.assertEqual(self.seen(), [("file_editor_used", None, None)])
+        admin("/wp-admin/plugin-editor.php")
+        self.assertEqual(self.seen(), [])
+
+    def test_twenty_at_most(self):
+        php("for ( $i = 1; $i <= 25; $i++ ) { do_action( 'activated_plugin', \"p$i/p.php\", false ); }")
+        self.assertEqual(self.seen(), [("plugin_activated", f"p{n}", None) for n in range(1, 21)])
+
+    def test_odd_values(self):
+        # Other plugins fire these hooks too, with anything. Called directly, as the functions of WordPress would fail before ours.
+        php("""
+            foreach ( array( null, array(), 'jane doe/x.php', '..', '.hidden/x.php', 'a..b/x.php', str_repeat( 'a', 101 ) . '/x.php', "a\n" ) as $name ) {
+                note_plugin_activated( $name );
+            }
+            note_plugin_activated( 'hello.php' );
+            note_upgrade( null );
+            note_upgrade( null, 'x' );
+            note_upgrade( null, array( 'type' => 'plugin', 'action' => 'update', 'bulk' => true, 'plugins' => null ) );
+            note_role( 1 );
+            note_theme_switched( 'jane doe' );""")
+        self.assertEqual(self.seen(), [("plugin_activated", None, None)] * 8 + [("plugin_activated", "hello.php", None), ("theme_switched", None, None)])
+
+    def test_nothing_while_the_table_is_locked(self):
+        try:
+            with lock(f"{TABLE} READ"):
+                self.assertLess(timed(php, "do_action( 'activated_plugin', 'a/a.php' );")[0], 10)
+        finally:
+            shell(f"rm -f {UPLOADS}/pause")
+        self.assertEqual(self.seen(), [])
+
+
+class AdminLogins(unittest.TestCase):
+    def log_in(self, name, **headers):
+        before = last_id()
+        Browser().log_in(name)
+        return [e for e in events(before) if e["event_name"] != "request"]
+
+    def tearDown(self):
+        wp("option", "delete", "centobs_admin_logins", check=False)
+        wp("user", "remove-cap", "test-editor", "manage_options", check=False)
+
+    def test_off_by_default(self):
+        self.assertEqual(self.log_in("test-admin"), [])
+
+    def test_only_administrators(self):
+        wp("option", "update", "centobs_admin_logins", "1")
+        found = self.log_in("test-admin")
+        self.assertEqual(len(found), 1)
+        self.assertRegex(found[0].pop("@timestamp"), r"Z$")
+        self.assertEqual(found, [{"schema_version": 1, "event_name": "admin_login", "route": "login"}])
+        self.assertEqual(self.log_in("test-editor"), [])
+        # What counts is the right, not the name of the role.
+        wp("user", "add-cap", "test-editor", "manage_options")
+        self.assertEqual([e["event_name"] for e in self.log_in("test-editor")], ["admin_login"])
+
+    def test_listed_address(self):
+        wp("option", "update", "centobs_admin_logins", "1")
+        self.assertEqual(set_ip_list(), "ok")
+        try:
+            before = last_id()
+            self.assertEqual(visit("/wp-login.php", {"log": "test-admin", "pwd": test_password()}, {"X-Test-Ip": "45.10.0.3"})[0], 302)
+            self.assertEqual([e["ip_reputation"] for e in events(before) if e["event_name"] == "admin_login"], ["suspicious"])
+        finally:
+            php("set_ip_list_enabled( false );")
+
+    def test_odd_calls(self):
+        # Other plugins fire this hook too, sometimes without the account.
+        wp("option", "update", "centobs_admin_logins", "1")
+        self.assertEqual(php("do_action( 'wp_login', 'test-admin' ); do_action( 'wp_login', 'test-admin', 1 );"
+                             "echo Request_State::$admin_login ? 'yes' : 'no';"), "no")
 
 
 class Threats(unittest.TestCase):
@@ -1060,7 +1302,9 @@ class SiteState(unittest.TestCase):
         e = self.force()
         self.assertEqual(set(e) - {"ip_list_age_h"}, {
             "schema_version", "@timestamp", "event_name", "wp_version", "php_version", "theme", "theme_version", "plugins_active", "plugins_installed",
-            "updates_core", "updates_plugins", "updates_themes", "failed_logins", "period_s", "cron_late", "page_cache", "buffer_rows", "buffer_dropped"})
+            "updates_core", "updates_plugins", "updates_themes", "failed_logins", "period_s", "cron_late", "page_cache", "buffer_rows", "buffer_dropped",
+            "administrators", "plugin_version"})
+        self.assertIn(f"const VERSION          = '{e['plugin_version']}';", (HERE.parent / f"{SLUG}.php").read_text())
         self.assertEqual(e["failed_logins"], 3)
         self.assertGreaterEqual(e["plugins_active"], 2)
         self.assertTrue(7100 < e["period_s"] < 7400)
@@ -1068,6 +1312,38 @@ class SiteState(unittest.TestCase):
         before = last_id()
         pull(self.token)
         self.assertEqual(events(before), [])  # One an hour.
+
+    def test_administrators_added_in_the_database(self):
+        # No hook sees them, and a filter can hide them from the list of accounts.
+        count = self.force()["administrators"]
+        self.assertGreaterEqual(count, 1)
+        roles = 'a:1:{s:13:"administrator";b:1;}'
+        add = f"INSERT INTO wp_usermeta (user_id, meta_key, meta_value) SELECT ID, 'wp_capabilities', '{roles}' FROM wp_users WHERE user_login = 'hidden-admin'"
+        joined = "wp_usermeta m JOIN wp_users u ON u.ID = m.user_id"
+        sql("INSERT INTO wp_users (user_login) VALUES ('hidden-admin')")
+        try:
+            sql(add)
+            self.assertEqual(self.force()["administrators"], count + 1)
+            sql(add)  # Same account.
+            self.assertEqual(self.force()["administrators"], count + 1)
+            roles = 'a:1:{s:18:"shop-administrator";b:1;}'
+            sql(f"UPDATE {joined} SET m.meta_value = '{roles}' WHERE u.user_login = 'hidden-admin'")
+            self.assertEqual(self.force()["administrators"], count)
+        finally:
+            sql(f"DELETE m FROM {joined} WHERE u.user_login = 'hidden-admin'; DELETE FROM wp_users WHERE user_login = 'hidden-admin'")
+
+    def test_administrators_among_100000_accounts(self):
+        row = "(4000000000, 'wp_capabilities', 'a:1:{s:10:\"subscriber\";b:1;}')"
+        sql("INSERT INTO wp_usermeta (user_id, meta_key, meta_value) VALUES " + ",".join([row] * 1000))
+        try:
+            for _ in range(7):
+                sql("INSERT INTO wp_usermeta (user_id, meta_key, meta_value) SELECT user_id, meta_key, meta_value FROM wp_usermeta WHERE user_id = 4000000000")
+            count, ms = php("$t = hrtime( true ); echo count_administrators(), ' ', ( hrtime( true ) - $t ) / 1e6;").split()
+            print(f"administrators counted among 128,000 accounts in {float(ms):.0f} ms", file=sys.stderr)
+            self.assertGreaterEqual(int(count), 1)
+            self.assertLess(float(ms), 1000)
+        finally:
+            sql("DELETE FROM wp_usermeta WHERE user_id = 4000000000")
 
     def test_period_kept_if_the_write_fails(self):
         before = int(time.time()) - 7200
@@ -1693,7 +1969,11 @@ class Failures(unittest.TestCase):
 class WithTheCollector(unittest.TestCase):
     def test_from_the_site_to_the_file(self):
         token = set_token()
-        for path in ("/hello-world/", "/", "/?test_exception=1", "/.env", "/wp-json/neighbour/v1/item/1/a", "/absent/") * 2:
+        php("remember_change( 'plugin_updated', 'shop/shop.php', 'failed' );")
+        wp("option", "update", "centobs_admin_logins", "1")
+        Browser().log_in("test-admin")
+        wp("option", "delete", "centobs_admin_logins")
+        for path in ("/hello-world/", "/", "/?test_exception=1", "/?test_call=closed", "/.env", "/wp-json/neighbour/v1/item/1/a", "/absent/") * 2:
             visit(path)
         visit("/wp-login.php", {"log": "x", "pwd": "x"})
         wp("option", "delete", "centobs_last_state", check=False)
@@ -1727,7 +2007,9 @@ class WithTheCollector(unittest.TestCase):
         ids = [e["event_id"] for e in lines]
         self.assertGreaterEqual(len(ids), 12)
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual({e["event_name"] for e in lines}, {"request", "login_failed", "site_state"})
+        self.assertEqual({e["event_name"] for e in lines}, {"request", "login_failed", "site_state", "site_change", "admin_login"})
+        self.assertIn("connect", [e.get("http_call_error") for e in lines])
+        self.assertIn(("shop", "failed"), [(e.get("component"), e.get("outcome")) for e in lines])
 
 
 class ZUninstall(unittest.TestCase):
