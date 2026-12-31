@@ -39,7 +39,7 @@ function watch_warnings(): void {
 function handle_php_error( ...$error ): bool {
 	$level = $error[0] ?? 0;
 	// Since PHP 8, "@" leaves some levels in error_reporting(), but not these.
-	if ( ( E_WARNING === $level || E_USER_WARNING === $level ) && ( error_reporting() & $level ) ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions.prevent_path_disclosure_error_reporting, WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_error_reporting -- only read.
+	if ( ( E_WARNING === $level || E_USER_WARNING === $level ) && ( error_reporting() & $level ) ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions.prevent_path_disclosure_error_reporting, WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_error_reporting, PluginCheck.CodeAnalysis.PHPErrorReporting.DirectErrorReportingCall -- only read.
 		++Request_State::$warnings;
 		Request_State::$first_warning ??= array(
 			'type'    => E_WARNING === $level ? 'E_WARNING' : 'E_USER_WARNING',

@@ -125,7 +125,7 @@ msgstr "erreur inattendue"
 
 #: includes/settings.php:142
 msgid "Off"
-msgstr "Désactivées"
+msgstr "Désactivée"
 
 #: includes/settings.php:145
 msgid "Not downloaded yet."
