@@ -1089,6 +1089,7 @@ class Deactivation(unittest.TestCase):
         self.assertNotEqual(sql(OUR_OPTIONS), "")
         shell(f"test -f wp-content/plugins/{SLUG}/uninstall.php")
         self.assertEqual(wp("plugin", "activate", SLUG)[:7], "Plugin ")
+        shell(f"rm -f {UPLOADS}/pause")  # Left by the visits made under the lock.
         self.assertEqual(recorded("/")[1]["route"], "front")
 
     def test_deletion_without_the_right_to_drop(self):
