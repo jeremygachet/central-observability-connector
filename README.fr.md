@@ -8,7 +8,8 @@ hébergement mutualisé.
 - **L'extension** mesure chaque requête et garde le résultat dans une table du site, environ 3 jours.
 - **`collector/collector.py`**, sur votre machine, vient chercher les mesures en HTTPS. Le site ne se connecte jamais chez vous.
 - **La sortie** est du JSON par lignes ([format](docs/event-format.md), en anglais), lisible par tout outil.
-  [Elasticsearch](docs/elasticsearch.md) n'est qu'un exemple.
+  [Elasticsearch](docs/elasticsearch.md) n'est qu'un exemple : voir aussi
+  [Logstash, Vector, Fluent Bit, Grafana Alloy, curl](docs/other-tools.md) (en anglais), avec ou sans le collecteur.
 
 ## Ce qui est enregistré, et ce qui ne l'est pas
 

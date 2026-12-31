@@ -56,6 +56,8 @@ This part happens on your monitoring machine, not on the site. It needs Python 3
 2. In WordPress, in Settings > Observability, paste the fingerprint and save.
 3. Run `python3 collector.py --url https://example.com --site example.com --token example.token --state example.state --output example.ndjson`.
 
+To use Logstash, Filebeat, Vector, Fluent Bit, Grafana Alloy or curl, see [Other tools](https://github.com/jeremygachet/central-observability-connector/blob/main/docs/other-tools.md).
+
 == External services ==
 
 By default the plugin contacts no external service.
