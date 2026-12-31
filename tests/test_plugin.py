@@ -1141,13 +1141,14 @@ class Deactivation(unittest.TestCase):
             wp("plugin", "deactivate", SLUG)
             wp("plugin", "activate", SLUG)
         shell(f"rm -f {UPLOADS}/pause")
+        visit("/")  # Empties the table: numbers start again.
+        self.assertEqual(count_rows(), 1)
         self.assertEqual(recorded("/")[1]["route"], "front")
-        self.assertEqual(count_rows(), 1)  # The old rows are gone.
         self.assertEqual(wp("option", "get", "centobs_purge_pending", check=False), "")
         self.assertEqual(wp("option", "get", "centobs_schema"), "1")
 
     def test_deletion_when_the_table_is_missing_or_refuses(self):
-        self.addCleanup(wp, "plugin", "install", f"/dist/{SLUG}.zip", "--force")
+        self.addCleanup(wp, "plugin", "install", f"/dist/{SLUG}.zip", "--force", "--activate")
         wp("plugin", "deactivate", SLUG)
         shell("mkdir -p wp-content/mu-plugins && cat > wp-content/mu-plugins/no-drop.php", stdin=NO_DROP + """
             add_filter( 'query', fn( $q ) => str_starts_with( $q, 'DELETE FROM `wp_centobs' ) ? 'DELETE FROM forbidden' : $q );""")
