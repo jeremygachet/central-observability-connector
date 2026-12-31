@@ -34,6 +34,7 @@ import urllib.parse
 import urllib.request
 
 NAME = "central-observability-connector"
+VERSION = "0.1.0"
 ROUTE = f"/{NAME}/v1/events"
 # The second address is for sites that use plain permalinks. Such a site answers the first one with a 404, a redirect or its home page.
 PATHS = (f"/wp-json{ROUTE}?", f"/?rest_route={ROUTE}&")
@@ -67,11 +68,31 @@ def number(highest):
     return lambda v: type(v) in (int, float) and 0 <= v <= highest
 
 
-VERSION = pattern(r"[\w.+~-]{0,40}")
-PHP_FILE = pattern(r"other|outside|(?!.*\.\.)[\w-][\w./-]{0,200}\.php")
+VERSION_TEXT = pattern(r"[\w.+~-]{0,40}")
+PHP_PATH = r"(?!.*\.\.)[\w-][\w./-]{0,200}\.php"
+PHP_FILE = pattern(rf"other|outside|{PHP_PATH}")
+STACK_FRAME = pattern(rf"{PHP_PATH}\(\d{{1,8}}\)")
 ROUTE_MODEL = pattern(r"front|page(:[a-z0-9_-]{1,20})?|archive|search|feed|sitemap|robots|favicon|404|login"
                       r"|admin|ajax|cron|xmlrpc|other|rest:(unknown|/[\w/.{}-]{0,160})")
 REPUTATION = pattern(r"malicious|suspicious")
+LABEL = r"(?:[a-z0-9_-]{1,63}|\{redacted\})"
+# A last label of digits only would let an IPv4 address through.
+HOST = pattern(rf"ip|\{{request\}}|(?=.{{1,253}}\Z)(?:{LABEL}\.)*(?![0-9]+\Z){LABEL}")
+# Never in a message: control characters, line breaks, lone surrogates, links, e-mail and IPv4 addresses.
+UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]|://|\bwww\.|\S(?:@|%40)(?:[\w-]+\.)+[^\W\d_]{2}"
+                    r"|(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
+
+
+def message(v):
+    return isinstance(v, str) and 0 < len(v) <= 300 and not UNSAFE.search(v)
+
+
+def stack(v):
+    return isinstance(v, list) and 1 <= len(v) <= 10 and all(map(STACK_FRAME, v))
+
+
+# Text chosen outside the plugin: when wrong, only the field is removed, so that it cannot be used to hide an event.
+REMOVABLE = ("fatal_message", "warning_message", "mail_message", "http_call_host", "cron_hook", "component")
 
 # Only these fields, in this form, leave this script: a second barrier after the plugin's own. See docs/event-format.md.
 COMMON = {
@@ -91,12 +112,17 @@ REQUIRED = {
     },
     "login_failed": {"route": ROUTE_MODEL, "attempts": integer(65535)},
     "site_state": {
-        "wp_version": VERSION, "php_version": VERSION, "theme": pattern(r"[a-z0-9_-]{0,60}"), "theme_version": VERSION,
+        "wp_version": VERSION_TEXT, "php_version": VERSION_TEXT, "theme": pattern(r"[a-z0-9_-]{0,60}"), "theme_version": VERSION_TEXT,
         "plugins_active": integer(10_000), "plugins_installed": integer(10_000),
         "updates_core": integer(1), "updates_plugins": integer(10_000), "updates_themes": integer(10_000),
         "failed_logins": integer(10**9), "period_s": integer(10**7), "cron_late": integer(10**6),
         "page_cache": pattern(r"[a-z0-9-]{1,40}"), "buffer_rows": integer(10**9), "buffer_dropped": integer(10**12),
     },
+    "site_change": {
+        "change": pattern(r"administrator_added|plugin_(activated|deactivated|installed|updated|deleted)"
+                          r"|theme_(switched|installed|updated|deleted)|core_updated|file_editor_used"),
+    },
+    "admin_login": {"route": ROUTE_MODEL},
 }
 OPTIONAL = {
     "request": {
@@ -104,9 +130,19 @@ OPTIONAL = {
         "fatal_file": PHP_FILE, "fatal_line": integer(10**7),
         "threat": pattern(r"jndi|webshell|sql_injection|code_injection|path_traversal|xss|enumeration|scanner"),
         "ip_reputation": REPUTATION,
+        "fatal_message": message, "fatal_stack": stack,
+        "warnings": integer(10**7), "warning_type": pattern(r"E_WARNING|E_USER_WARNING"), "warning_file": PHP_FILE,
+        "warning_line": integer(10**7), "warning_message": message,
+        "http_calls": integer(10**6), "http_calls_failed": integer(10**6), "http_calls_ms": number(86_400_000),
+        "http_call_host": HOST, "http_call_ms": number(86_400_000), "http_call_error": pattern(r"timeout|dns|connect|tls|blocked|other|[4-9]\d\d"),
+        "mail_failures": integer(10**6), "mail_message": message,
+        "cron_hook": pattern(r"(?=.{1,80}\Z)(?:[A-Za-z0-9_./-]|\{redacted\})+"), "cron_errors": integer(10**6),
+        "db_ms": number(86_400_000),
     },
     "login_failed": {"ip_reputation": REPUTATION},
-    "site_state": {"ip_list_age_h": integer(10**6)},
+    "site_state": {"ip_list_age_h": integer(10**6), "administrators": integer(10**9), "plugin_version": VERSION_TEXT},
+    "site_change": {"component": pattern(r"(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}"), "outcome": pattern(r"ok|failed")},
+    "admin_login": {"ip_reputation": REPUTATION},
 }
 
 
@@ -157,6 +193,9 @@ def check(line, stream):
     required, optional = {**COMMON, **REQUIRED[e["event_name"]]}, OPTIONAL[e["event_name"]]
     if any(name not in e or not valid(e[name]) for name, valid in required.items()):
         return None
+    for name in REMOVABLE:
+        if name in optional and name in e and not optional[name](e[name]):
+            del e[name]
     if any(name in e and not valid(e[name]) for name, valid in optional.items()):
         return None
     if e["event_id"].split("-")[0] != stream or not plausible_date(e["@timestamp"]):

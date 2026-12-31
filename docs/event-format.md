@@ -102,7 +102,7 @@ Never who did it. 20 per request at most.
 | Field | Type | Content |
 |---|---|---|
 | `change` | text | `administrator_added`, `plugin_activated`, `plugin_deactivated`, `plugin_installed`, `plugin_updated`, `plugin_deleted`, `theme_switched`, `theme_installed`, `theme_updated`, `theme_deleted`, `core_updated` or `file_editor_used` (a save was asked for in the file editor) |
-| `component` | text | Folder of the plugin or theme, or file name of a plugin without a folder. 100 characters of `A-Z a-z 0-9 _ . -` at most, not starting with a dot. Removed if invalid |
+| `component` | text | Folder of the plugin or theme, or file name of a plugin without a folder. 100 characters of `A-Z a-z 0-9 _ . -` at most, not starting with a dot, without `..`. Removed if invalid |
 | `outcome` | text | `ok` or `failed`, absent when unknown |
 
 ## `admin_login`: an administrator logged in
