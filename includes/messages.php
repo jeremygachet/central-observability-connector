@@ -18,12 +18,13 @@ const MESSAGE_CHARS          = 300;
 const MESSAGE_BYTES          = 1048576; // Above, there is no message.
 const EXAMINED_MESSAGE_BYTES = 4000;
 // Above these limits there is no message either: otherwise, sending one field too many would switch the comparison off.
-const KNOWN_VALUES     = 500;
-const KNOWN_BYTES      = 65536;
-const FOLDED_BYTES     = 524288; // One character can become eighteen.
-const MAX_KEPT_REQUEST = 262144; // Half of MAX_EXAMINED_BYTES, as hosts are compared with the request twice.
-const WORD_BYTES       = 64; // A longer word is hidden without being compared: the cost of comparing grows with the cube of its length.
-const KNOWN_SPANS      = 5000; // Values that overlap can be found many thousand times: above, there is no message.
+const KNOWN_VALUES      = 500;
+const KNOWN_BYTES       = 65536;
+const FOLDED_BYTES      = 524288; // One character can become eighteen.
+const MAX_KEPT_REQUEST  = 262144; // Half of MAX_EXAMINED_BYTES, as hosts are compared with the request twice.
+const WORD_BYTES        = 64; // A longer word is hidden without being compared: the cost of comparing grows with the cube of its length.
+const CACHED_CHARACTERS = 4096; // Different characters of one text whose replacement is remembered.
+const KNOWN_SPANS       = 5000; // Values that overlap can be found many thousand times: above, there is no message.
 // Twice the most that was measured, 4.1 MB for the values and the message together; without KNOWN_SPANS it would be 33 MB. Running out of memory a second time would stop PHP before the shutdown functions of other plugins.
 const LEAST_FREE_MEMORY = 8388608;
 
@@ -151,6 +152,42 @@ function char_count( string $text ): int {
 }
 
 /**
+ * The text with each character outside ASCII replaced, one at a time. Never normalize a whole text that a visitor sent: the time
+ * grows with the square of the number of marks in a row, and 60 KB can take 8 seconds. A byte that is not UTF-8 counts as a character.
+ *
+ * @param string   $text   Text.
+ * @param callable $change Gives the replacement of one character.
+ * @throws \UnexpectedValueException After an error of the regex engine.
+ */
+function change_characters( string $text, callable $change ): string {
+	$known  = array();
+	$result = preg_replace_callback(
+		'/[\xC2-\xDF][\x80-\xBF]|[\xE0-\xEF][\x80-\xBF]{2}|[\xF0-\xF4][\x80-\xBF]{3}|[\x80-\xFF]/',
+		function ( array $m ) use ( &$known, $change ): string {
+			$new = $known[ $m[0] ] ?? $change( $m[0] );
+			if ( count( $known ) < CACHED_CHARACTERS ) {
+				$known[ $m[0] ] = $new;
+			}
+			return $new;
+		},
+		$text
+	);
+	if ( ! is_string( $result ) ) {
+		throw new \UnexpectedValueException( 'regex' );
+	}
+	return $result;
+}
+
+/**
+ * Text without accents, in linear time. The language matters: "ä" becomes "ae" in German.
+ *
+ * @param string $text Text.
+ */
+function without_accents( string $text ): string {
+	return change_characters( $text, fn( string $character ): string => remove_accents( $character, 'en_US' ) );
+}
+
+/**
  * Text without case or accents: "ÉLODIE" and "elodie" become the same.
  *
  * @param string $text Text.
@@ -159,13 +196,19 @@ function char_count( string $text ): int {
 function fold( string $text ): string {
 	if ( found_or_fail( '~[^\x00-\x7F]~u', $text ) ) {
 		$complete = class_exists( 'Normalizer' ) && function_exists( 'mb_convert_case' );
-		if ( $complete ) {
-			$text = (string) \Normalizer::normalize( mb_convert_case( $text, MB_CASE_FOLD, 'UTF-8' ), \Normalizer::FORM_KD );
-		}
-		$text = replace_or_fail( '~[\p{M}\p{Cf}]++~u', '', $text );
-		if ( function_exists( 'remove_accents' ) ) {
-			$text = remove_accents( $text, 'en_US' ); // The language matters: "ä" becomes "ae" in German.
-		}
+		$accents  = function_exists( 'remove_accents' );
+		$text     = change_characters(
+			$text,
+			function ( string $character ) use ( $complete, $accents ): string {
+				$plain = $complete ? \Normalizer::normalize( mb_convert_case( $character, MB_CASE_FOLD, 'UTF-8' ), \Normalizer::FORM_KD ) : $character;
+				if ( ! is_string( $plain ) ) {
+					throw new \UnexpectedValueException( 'letters' );
+				}
+				$plain = replace_or_fail( '~[\p{M}\p{Cf}]++~u', '', $plain );
+				// Slow, and only useful for the letters that have no decomposition ("ø"): WordPress has none outside these.
+				return $accents && ( ! $complete || found_or_fail( '~[\p{Latin}\p{Sc}]~u', $plain ) ) ? without_accents( $plain ) : $plain;
+			}
+		);
 		if ( ! $complete && found_or_fail( '~(?![\x00-\x7F])[\p{L}\p{N}]~u', $text ) ) {
 			throw new \UnexpectedValueException( 'letters' );
 		}

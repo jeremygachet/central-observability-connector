@@ -128,8 +128,11 @@ function outgoing_calls(): array {
  * @param string $host Host of an address.
  */
 function outgoing_host( string $host ): ?string {
-	$host   = strtolower( $host );
-	$host   = str_ends_with( $host, '.' ) ? substr( $host, 0, -1 ) : $host;
+	$host = strtolower( $host );
+	$host = str_ends_with( $host, '.' ) ? substr( $host, 0, -1 ) : $host;
+	if ( strlen( $host ) > 253 ) {
+		return null; // Before any comparison: its cost grows with the length of the name.
+	}
 	$labels = explode( '.', $host );
 	// IPv6, or IPv4 in any form: cURL also accepts 3405803853, 0xcb007147 and 203.0.113.0x4d. No real domain ends with a number.
 	if ( str_contains( $host, ':' ) || preg_match( '/^(?:\d+|0x[0-9a-f]*)$/D', end( $labels ) ) ) {
@@ -194,32 +197,57 @@ function host_sent_by_visitor( string $host, string $own ): bool {
 	if ( count( $labels ) > 2 ) {
 		$parts[] = preg_quote( explode( '.', $host, 2 )[1], '/' );
 	}
-	for ( $decoded = 0; $decoded < 4; $decoded++ ) {
-		// Accents written as separate characters go first: they would look like a space between two words.
-		$bare = preg_replace( '/\xCC[\x80-\xBF]|\xCD[\x80-\xAF]/', '', $text );
-		if ( null === $bare ) {
-			return true;
-		}
-		$bare = remove_accents( $bare, 'en_US' );
-		foreach ( $bare === $text ? array( $text ) : array( $text, $bare ) as $form ) {
-			$form = strtolower( $form );
-			if ( 0 !== preg_match( $pattern( preg_quote( $host, '/' ) ), $form ) ) {
-				return true;
+	try {
+		for ( $decoded = 0; $decoded < 4; $decoded++ ) {
+			// Accents written as separate characters go first: they would look like a space between two words.
+			$bare = without_accents( replace_or_fail( '/\xCC[\x80-\xBF]|\xCD[\x80-\xAF]/', '', $text ) );
+			foreach ( $bare === $text ? array( $text ) : array( $text, $bare ) as $form ) {
+				$form = strtolower( $form );
+				if ( found_or_fail( $pattern( preg_quote( $host, '/' ) ), $form ) ) {
+					return true;
+				}
+				// Every visitor sends the name of the site, which would hide each of its neighbours: "api.example.com" for "www.example.com".
+				$form = ! $parts ? '' : replace_or_fail( '/(?<![a-z0-9_.-])' . preg_quote( $own, '/' ) . '(?![a-z0-9_.-])/', '', $form );
+				if ( $parts && found_or_fail( $pattern( implode( '|', $parts ) ), $form ) ) {
+					return true;
+				}
 			}
-			// Every visitor sends the name of the site, which would hide each of its neighbours: "api.example.com" for "www.example.com".
-			$form = ! $parts ? '' : preg_replace( '/(?<![a-z0-9_.-])' . preg_quote( $own, '/' ) . '(?![a-z0-9_.-])/', '', $form );
-			if ( $parts && ( null === $form || 0 !== preg_match( $pattern( implode( '|', $parts ) ), $form ) ) ) {
-				return true;
+			$before = $text;
+			$text   = decode_once( $text );
+			if ( $text === $before ) {
+				break;
 			}
 		}
-		// The same letter can be written %61, &#97; or \u0061, and these forms can be nested.
-		$text = html_entity_decode( rawurldecode( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
-		$text = preg_replace_callback( '/\\\\+u00([0-7][0-9a-f])/i', fn( $m ) => chr( (int) hexdec( $m[1] ) ), $text );
-		if ( null === $text ) {
-			return true;
-		}
+	} catch ( \UnexpectedValueException $e ) {
+		return true;
 	}
 	return false;
+}
+
+/**
+ * One round of decoding: the same letter can be written %61, &#97; or \u0061, and these forms can be nested.
+ *
+ * @param string $text Text.
+ * @throws \UnexpectedValueException After an error of the regex engine, or for half a character (\ud83d alone).
+ */
+function decode_once( string $text ): string {
+	$text = html_entity_decode( rawurldecode( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+	$text = preg_replace_callback(
+		// The first backslash of a row only: starting again from each of them would take a time that grows with the square of their number.
+		'/(?<!\\\\)\\\\++u([0-9a-f]{4})(?:(?<=d[89ab]..)\\\\++u(d[c-f][0-9a-f]{2}))?/i',
+		function ( array $m ): string {
+			$character = json_decode( '"\u' . $m[1] . ( isset( $m[2] ) ? '\u' . $m[2] : '' ) . '"' );
+			if ( ! is_string( $character ) ) {
+				throw new \UnexpectedValueException( 'half' );
+			}
+			return $character;
+		},
+		$text
+	);
+	if ( null === $text ) {
+		throw new \UnexpectedValueException( 'regex' );
+	}
+	return $text;
 }
 
 /**

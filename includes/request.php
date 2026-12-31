@@ -12,6 +12,7 @@ defined( 'ABSPATH' ) || exit;
 
 const MAX_KEPT_MESSAGE   = 65536; // Bytes. The text of a warning or of a failed e-mail waits in memory for the end of the request: above, it is not kept.
 const MAX_CORRESPONDENTS = 50;
+const MAX_DOMAIN_BYTES   = 253;
 
 const HTTP_METHODS = array( 'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS' );
 
@@ -80,12 +81,19 @@ function names_a_correspondent( string $text, $recipients ): bool {
 		}
 	}
 	try {
-		// Addresses go first: they are always masked. Same limits of a word as in shape_spans().
-		$text  = fold( ' ' . replace_or_fail( '/[^\s<>(),@]*+@[^\s<>(),]++/u', ' ', $text ) );
+		$names = array_filter( array_merge( $recipients, array( $mailer->From, $mailer->FromName, $mailer->Sender, $mailer->Username ), ...$used ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- names chosen by PHPMailer.
+		$all   = implode( ' ', $names );
+		// A form can let the visitor choose the name of the sender, and each domain is searched in the whole text.
+		if ( strlen( $all ) > KNOWN_BYTES || substr_count( $all, '@' ) > 5 * MAX_CORRESPONDENTS ) {
+			return true;
+		}
+		// Addresses go first: they are always masked. Same limits of a word as in shape_spans(). Only from the start of a word: trying
+		// again from each of its letters would take a time that grows with the square of its length.
+		$text  = fold( ' ' . replace_or_fail( '/(?<![^\s<>(),@])[^\s<>(),@]*+@[^\s<>(),]++/u', ' ', $text ) );
 		$words = folded_words( $text );
-		foreach ( array_filter( array_merge( $recipients, array( $mailer->From, $mailer->FromName, $mailer->Sender, $mailer->Username ), ...$used ) ) as $name ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- names chosen by PHPMailer.
+		foreach ( $names as $name ) {
 			foreach ( matches_or_fail( '/@([^\s<>@]++)/u', $name ) as $m ) {
-				if ( found_or_fail( '/(?<![\p{L}\p{N}])' . preg_quote( fold( $m[1][0] ), '/' ) . '(?![\p{L}\p{N}])/u', $text ) ) {
+				if ( strlen( $m[1][0] ) > MAX_DOMAIN_BYTES || found_or_fail( '/(?<![\p{L}\p{N}])' . preg_quote( fold( $m[1][0] ), '/' ) . '(?![\p{L}\p{N}])/u', $text ) ) {
 					return true;
 				}
 			}
