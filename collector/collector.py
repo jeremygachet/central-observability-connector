@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+"""Pulls the events recorded by the WordPress plugin "Central Observability Connector".
+
+The site never connects to your monitoring system: this script asks the site, over HTTPS.
+Each event becomes one line of JSON, in a file (--output) or on standard output.
+
+  collector.py --new-token FILE             creates the token and prints its fingerprint
+  collector.py --url https://example.com --site example.com --token FILE --state FILE --output FILE
+
+The token travels in the X-Centobs-Token header (with --bearer: in "Authorization"). The site is treated as a stranger that may
+be broken or hacked: size, duration, number of lines, dates and fields are all limited.
+
+After a crash: events are written first, the cursor second. With --output, the end of the file is read again at startup, so that
+nothing is lost or repeated. On standard output an event can be repeated: "site" and "event_id" together identify it.
+"""
+import argparse
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import io
+import json
+import os
+import pathlib
+import random
+import re
+import secrets
+import signal
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+NAME = "central-observability-connector"
+ROUTE = f"/{NAME}/v1/events"
+# The second address is for sites that use plain permalinks.
+PATHS = (f"/wp-json{ROUTE}?", f"/?rest_route={ROUTE}&")
+TOKEN_FORMAT = r"centobs_[A-Za-z0-9_-]{43}"
+PAGE_SECONDS = 120  # For one whole page, connection and headers included.
+PASS_SECONDS = 600  # For all the pages of one pull.
+MAX_LINES_PER_PASS = 100_000  # The site keeps 50,000 by default.
+MAX_STREAMS_PER_PASS = 3
+MAX_CURSOR = 2**63 - 1
+MAX_AGE, MAX_ADVANCE = 4 * 86400, 3600  # The site keeps 3 days; one hour covers a clock that is wrong.
+MAX_INTERVAL = 86400
+MAX_LINE_BYTES = 4096  # An event takes about 300 bytes.
+MAX_FOREIGN_LINES = 1000
+MAX_OUTPUT_BYTES = 50_000_000
+MAX_DELAY = 900
+START_OF_EVENT = b'{"event_id":'
+
+
+def pattern(expression):
+    r = re.compile(expression, re.ASCII)
+    return lambda v: isinstance(v, str) and r.fullmatch(v) is not None
+
+
+def integer(highest):
+    return lambda v: type(v) is int and 0 <= v <= highest
+
+
+def number(highest):
+    return lambda v: type(v) in (int, float) and 0 <= v <= highest
+
+
+VERSION = pattern(r"[\w.+~-]{0,40}")
+PHP_FILE = pattern(r"other|outside|(?!.*\.\.)[\w-][\w./-]{0,200}\.php")
+ROUTE_MODEL = pattern(r"front|page(:[a-z0-9_-]{1,20})?|archive|search|feed|sitemap|robots|favicon|404|login"
+                      r"|admin|ajax|cron|xmlrpc|other|rest:(unknown|/[\w/.{}-]{0,160})")
+REPUTATION = pattern(r"malicious|suspicious")
+
+# Only these fields, in this form, leave this script: a second barrier after the plugin's own. See docs/event-format.md.
+COMMON = {
+    "event_id": pattern(r"[0-9a-f]{16}-\d{1,20}"),
+    "schema_version": lambda v: type(v) is int and v == 1,
+    "@timestamp": pattern(r"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z"),
+}
+REQUIRED = {
+    "request": {
+        "method": pattern(r"GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|CLI|OTHER"),
+        "route": ROUTE_MODEL,
+        "status": integer(999),
+        "duration_ms": number(86_400_000),
+        "db_queries": integer(10_000_000),
+        "memory_peak_mb": number(1_000_000),
+        "fatal": lambda v: type(v) is bool,
+    },
+    "login_failed": {"route": ROUTE_MODEL, "attempts": integer(65535)},
+    "site_state": {
+        "wp_version": VERSION, "php_version": VERSION, "theme": pattern(r"[a-z0-9_-]{0,60}"), "theme_version": VERSION,
+        "plugins_active": integer(10_000), "plugins_installed": integer(10_000),
+        "updates_core": integer(1), "updates_plugins": integer(10_000), "updates_themes": integer(10_000),
+        "failed_logins": integer(10**9), "period_s": integer(10**7), "cron_late": integer(10**6),
+        "page_cache": pattern(r"[a-z0-9-]{1,40}"), "buffer_rows": integer(10**9), "buffer_dropped": integer(10**12),
+    },
+}
+OPTIONAL = {
+    "request": {
+        "fatal_type": pattern(r"E_[A-Z_]{1,30}"), "fatal_class": pattern(r"[A-Za-z_][\w\\]{0,99}"),
+        "fatal_file": PHP_FILE, "fatal_line": integer(10**7),
+        "threat": pattern(r"jndi|webshell|sql_injection|code_injection|path_traversal|xss|enumeration|scanner"),
+        "ip_reputation": REPUTATION,
+    },
+    "login_failed": {"ip_reputation": REPUTATION},
+    "site_state": {"ip_list_age_h": integer(10**6)},
+}
+
+
+class Failure(Exception):
+    """This page cannot be pulled for now; none of it was written."""
+
+
+class TooSlow(Exception):
+    """The time limit of a page is over."""
+
+
+@contextlib.contextmanager
+def time_limit(seconds):
+    """Interrupts everything when time is up: the "timeout" of urllib starts again with each byte received."""
+    def ring(*_):
+        raise TooSlow
+    previous = signal.signal(signal.SIGALRM, ring)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def say(text):
+    print(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {text}", file=sys.stderr, flush=True)
+
+
+def plausible_date(text):
+    try:
+        moment = datetime.datetime.fromisoformat(text).timestamp()
+    except ValueError:  # 30 February, 99 hours…
+        return False
+    return -MAX_AGE <= moment - time.time() <= MAX_ADVANCE
+
+
+def check(line, stream):
+    """Returns the event reduced to the allowed fields, or None if its form or its date is wrong."""
+    if len(line) > MAX_LINE_BYTES:
+        return None
+    try:
+        e = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(e, dict) or not isinstance(e.get("event_name"), str) or e["event_name"] not in REQUIRED:
+        return None
+    required, optional = {**COMMON, **REQUIRED[e["event_name"]]}, OPTIONAL[e["event_name"]]
+    if any(name not in e or not valid(e[name]) for name, valid in required.items()):
+        return None
+    if any(name in e and not valid(e[name]) for name, valid in optional.items()):
+        return None
+    if e["event_id"].split("-")[0] != stream or not plausible_date(e["@timestamp"]):
+        return None
+    return {name: e[name] for name in e if name == "event_name" or name in required or name in optional}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Following a redirect would send the token elsewhere."""
+
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def row_number(e):
+    return int(e["event_id"].split("-")[1])
+
+
+def max_body_bytes(limit):
+    """About three times what the plugin sends for this number of lines."""
+    return 65536 + 1024 * limit
+
+
+def download(url, headers, max_bytes):
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as r:
+        announced = r.headers.get("Content-Length", "")
+        announced = int(announced) if re.fullmatch(r"[0-9]{1,15}", announced) else None
+        body = b"" if announced is not None and announced > max_bytes else r.read(max_bytes + 1)
+        if len(body) > max_bytes or (announced or 0) > max_bytes:
+            raise Failure("answer too large")
+        if announced is not None and len(body) < announced:
+            raise Failure("incomplete answer")
+        return body, r.headers
+
+
+def ask(a, token, state, seconds):
+    """Returns (body, headers) of the next page. After a 404, tries the other form of address once."""
+    q = urllib.parse.urlencode({"after": state["cursor"], "checkpoint": state["checkpoint"], "limit": a.limit, "stream": state["stream"]})
+    headers = {"Accept": "application/x-ndjson", "User-Agent": NAME}
+    headers.update({"Authorization": f"Bearer {token}"} if a.bearer else {"X-Centobs-Token": token})
+    for path in tuple(a.paths):
+        try:
+            with time_limit(min(PAGE_SECONDS, seconds)):
+                answer = download(f"{a.url}{path}{q}", headers, max_body_bytes(a.limit))
+            a.paths.sort(key=lambda p: p != path)  # The right address first, next time.
+            return answer
+        except Failure:
+            raise
+        except TooSlow:
+            raise Failure("site too slow: no complete answer in time") from None
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code != 404:
+                raise Failure(f"the site answered {e.code}") from None
+        except (OSError, ValueError) as e:
+            raise Failure(f"site unreachable ({type(e).__name__})") from None
+        except Exception as e:  # http.client.IncompleteRead and the like.
+            raise Failure(f"reading interrupted ({type(e).__name__})") from None
+    raise Failure("the site answered 404: token not recognised, plugin missing, or a site that does not know it is in HTTPS (see the README)")
+
+
+def split_lines(body, limit):
+    """Separates our lines from text that other plugins of the site may have written. Returns (ours, number of others)."""
+    if body.count(b"\n") > limit + MAX_FOREIGN_LINES:  # Counted first: millions of tiny lines would use too much memory.
+        raise Failure("too many lines")
+    ours, others = [], 0
+    for line in io.BytesIO(body):
+        start = line.find(START_OF_EVENT)
+        if start >= 0:
+            if not line.endswith(b"\n"):
+                raise Failure("incomplete answer")
+            ours.append(line[start:-1])
+        others += start != 0
+    return ours, others
+
+
+def read_headers(h):
+    """Returns (stream, cursor, checkpoint, number of lines, more), or fails if the answer is not from the plugin."""
+    stream, cursor = h.get("X-Centobs-Stream", ""), h.get("X-Centobs-Cursor", "")
+    checkpoint, count = h.get("X-Centobs-Checkpoint", ""), h.get("X-Centobs-Count", "")
+    if not re.fullmatch(r"[0-9a-f]{16}", stream) or not re.fullmatch(r"[0-9]{1,20}", cursor) or int(cursor) > MAX_CURSOR \
+            or not re.fullmatch(r"[0-9]{1,15}", checkpoint) or not re.fullmatch(r"[0-9]{1,9}", count):
+        raise Failure("the answer is not from the plugin (waiting page, cache, or text written too early by another plugin?)")
+    return stream, int(cursor), int(checkpoint), int(count), h.get("X-Centobs-More") == "1"
+
+
+def pull_page(a, token, state, seconds):
+    """Returns (valid events, lines discarded, foreign lines, new position, more)."""
+    try:
+        body, h = ask(a, token, state, seconds)
+        stream, cursor, checkpoint, count, more = read_headers(h)
+        lines, foreign = split_lines(body, a.limit)
+        if len(lines) != count:
+            raise Failure("incomplete answer")
+        if count > a.limit:
+            raise Failure("more lines than asked")
+        good = [e for e in (check(line, stream) for line in lines) if e]
+    except MemoryError:
+        raise Failure("not enough memory for this answer") from None
+    # Numbers go up, from the last row already read to the new cursor.
+    start = state["cursor"] if stream == state["stream"] else 0
+    numbers = [start, *(row_number(e) for e in good)]
+    if any(n >= m for n, m in zip(numbers, numbers[1:])) or cursor < numbers[-1]:
+        raise Failure("inconsistent row numbers")
+    if cursor == start and (more or lines):
+        raise Failure("the site does not move forward")
+    return good, len(lines) - len(good), foreign, {"stream": stream, "cursor": cursor, "checkpoint": checkpoint}, more
+
+
+def private(path, flags):
+    return os.open(path, flags, 0o600)
+
+
+def sync_folder(path):
+    d = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(d)
+    finally:
+        os.close(d)
+
+
+def write_state(path, state):
+    """Replaces the file in one go: it is the old one or the new one, never half written."""
+    temporary = path.with_name(path.name + ".tmp")
+    with open(temporary, "w", opener=private) as f:
+        json.dump(state, f)
+        f.flush()
+        os.fsync(f.fileno())
+    temporary.replace(path)
+    sync_folder(path)
+
+
+def read_state(path):
+    new = {"stream": "", "cursor": 0, "checkpoint": 0, "output_size": 0, "last_success": None}
+    try:
+        saved = json.loads(path.read_text())
+        if re.fullmatch(r"[0-9a-f]{0,16}", saved["stream"]) and integer(MAX_CURSOR)(saved["cursor"]) \
+                and integer(10**15)(saved["checkpoint"]) and integer(MAX_CURSOR)(saved["output_size"]):
+            return {**new, **{name: saved.get(name) for name in new}}
+    except FileNotFoundError:
+        return new
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    say("unreadable state: starting again from the oldest event kept by the site")
+    return new
+
+
+def recover_output(output, state):
+    """After a stop between output and state: moves the cursor forward according to the end of the file."""
+    if not output.exists():
+        state["output_size"] = 0
+        return
+    with output.open("r+b") as f:
+        end = f.seek(0, os.SEEK_END)
+        position = state["output_size"] if state["output_size"] <= end else 0
+        f.seek(position)
+        for line in f:
+            if not line.endswith(b"\n"):
+                f.truncate(position)  # A cut line: it will be asked for again.
+                break
+            position += len(line)
+            try:
+                e = json.loads(line)
+                stream, n = e["event_id"].split("-")
+                moment = datetime.datetime.fromisoformat(e["@timestamp"])
+                state.update(stream=stream, cursor=int(n), checkpoint=round(moment.timestamp() * 1000))
+            except (ValueError, KeyError, TypeError, RecursionError):
+                pass
+    state["output_size"] = position
+
+
+def write_events(output, events, state):
+    text = "".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in events)
+    if output is None:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        return
+    data = text.encode()
+    if state["output_size"] > MAX_OUTPUT_BYTES:
+        # The cursor is up to date at this point, so the file can change. Only one old file is kept.
+        output.replace(output.with_name(output.name + ".1"))
+        state["output_size"] = 0
+    with open(output, "ab", opener=private) as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+        state["output_size"] = f.tell()
+
+
+def pull(a, token, state):
+    """Pulls everything that is waiting, page by page, within limits that a healthy site does not reach."""
+    total = discarded = foreign = read = 0
+    streams = set()
+    deadline = time.monotonic() + PASS_SECONDS
+    more = True
+    try:
+        while more:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Failure(f"stopped after {PASS_SECONDS} s, the rest comes with the next pull")
+            good, bad, others, position, more = pull_page(a, token, state, left)
+            streams.add(position["stream"])
+            if len(streams) > MAX_STREAMS_PER_PASS:
+                raise Failure("the site keeps changing its numbering")
+            write_events(a.output, [{**e, "site": a.site} for e in good], state)
+            state.update(position, last_success=int(time.time()))
+            write_state(a.state, state)
+            total, discarded, foreign = total + len(good), discarded + bad, foreign + others
+            read += max(1, len(good) + bad)
+            if more and read >= MAX_LINES_PER_PASS:
+                raise Failure(f"stopped after {read} lines, the rest comes with the next pull")
+    finally:
+        if discarded:
+            say(f"{discarded} line(s) discarded: unexpected form, or date out of range")
+        if foreign:
+            say(f"{foreign} foreign line(s) or text(s) ignored: another plugin of the site writes into the answer")
+    return total
+
+
+def delay(failures, interval, jitter=random.random):
+    """Seconds before the next try: the interval, doubled after each failure, up to 15 minutes."""
+    if not failures:
+        return interval
+    return max(interval, min(MAX_DELAY, interval * 2 ** min(failures, 10)) * (0.75 + 0.25 * jitter()))
+
+
+def read_token(path):
+    if path.is_dir():
+        raise Failure(f"--token: {path} is a folder")
+    try:
+        token = path.read_text().strip()
+    except UnicodeDecodeError:
+        token = "binary"
+    except OSError as e:
+        raise Failure(f"cannot read the token ({e.strerror}): {path}") from None
+    if not token:
+        raise Failure(f"the token file is empty: {path}")
+    if not re.fullmatch(TOKEN_FORMAT, token):
+        raise Failure(f"{path} does not contain a token: create one with --new-token")
+    return token
+
+
+def check_files(a):
+    """Clear message, before any call to the site, for a path that cannot work."""
+    for option, path in (("--state", a.state), ("--output", a.output)):
+        if path and path.is_dir():
+            raise Failure(f"{option}: {path} is a folder, a file name is needed")
+        if path and not path.parent.is_dir():
+            raise Failure(f"{option}: the folder {path.parent} does not exist")
+    read_token(a.token)
+    if a.token.stat().st_mode & 0o077:
+        say(f"warning: other accounts of this machine can read or change the token. To fix it: chmod 600 {a.token}")
+
+
+def new_token(path):
+    token = "centobs_" + secrets.token_urlsafe(32)
+    try:
+        d = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        say(f"{path} already exists: nothing was changed")
+        return 1
+    except OSError as e:
+        say(f"cannot create {path} ({e.strerror}): does the folder exist?")
+        return 1
+    with os.fdopen(d, "w") as f:
+        f.write(token + "\n")
+    print("Token created. Fingerprint to paste into WordPress (Settings > Observability):")
+    print(hashlib.sha256(token.encode()).hexdigest())
+    return 0
+
+
+def parse_arguments(arguments):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--new-token", type=pathlib.Path, metavar="FILE")
+    p.add_argument("--url", help="address of the site, in https")
+    p.add_argument("--site", help="name added to each event")
+    p.add_argument("--token", type=pathlib.Path, help="file that contains the token")
+    p.add_argument("--state", type=pathlib.Path, help="file for the cursor")
+    p.add_argument("--output", type=pathlib.Path, help="file of JSON lines (default: standard output)")
+    p.add_argument("--interval", type=int, default=60, help="seconds between two pulls (60)")
+    p.add_argument("--limit", type=int, default=1000, help="events per page (1000, 5000 at most)")
+    p.add_argument("--bearer", action="store_true",
+                   help='send the token in "Authorization: Bearer" instead of X-Centobs-Token (some login plugins then refuse the request)')
+    p.add_argument("--once", action="store_true", help="pull once, then stop")
+    p.add_argument("--allow-http", action="store_true", help="for local tests on 127.0.0.1 only")
+    a = p.parse_args(arguments)
+    if a.new_token:
+        return a
+    if not (a.url and a.site is not None and a.token and a.state):
+        p.error("--url, --site, --token and --state are required")
+    if not a.url.startswith("https://") and not (a.allow_http and a.url.startswith("http://127.0.0.1:")):
+        p.error("--url must start with https://")
+    try:
+        address = urllib.parse.urlsplit(a.url)
+        correct = address.hostname and address.port != 0 and not address.username and not address.password
+    except ValueError:
+        correct = False
+    if not correct or re.search(r"[?#@\s]", a.url):
+        p.error("--url: give only the address of the site, without credentials or parameters, for example https://example.com")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", a.site):
+        p.error("--site: letters, digits, dots, dashes and underscores only, 100 characters at most")
+    if not 1 <= a.limit <= 5000 or not 1 <= a.interval <= MAX_INTERVAL:
+        p.error(f"--limit goes from 1 to 5000 and --interval from 1 to {MAX_INTERVAL} seconds")
+    a.url = a.url.rstrip("/")
+    a.paths = list(PATHS)
+    return a
+
+
+def main(arguments=None):
+    a = parse_arguments(arguments)
+    if a.new_token:
+        return new_token(a.new_token)
+    try:
+        check_files(a)
+        return collect(a)
+    except Failure as e:
+        say(str(e))
+    except OSError as e:
+        say(f"cannot write ({e.strerror}): {e.filename or a.output or a.state}")
+    except MemoryError:
+        say("not enough memory")
+    return 1
+
+
+def collect(a):
+    with open(a.state.with_name(a.state.name + ".lock"), "w", opener=private) as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            say("another collector already uses this state file")
+            return 1
+        state = read_state(a.state)
+        if a.output:
+            recover_output(a.output, state)
+        failures = 0
+        while True:
+            try:
+                n = pull(a, read_token(a.token), state)
+                if failures or n:
+                    say(f"{n} event(s) pulled")
+                failures = 0
+            except Failure as e:
+                failures += 1
+                say(f"failure {failures}: {e}")
+            if a.once:
+                return 1 if failures else 0
+            time.sleep(delay(failures, a.interval))
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
