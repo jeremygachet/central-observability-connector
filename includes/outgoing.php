@@ -17,7 +17,7 @@ const SLOW_CALL_MS    = 1000; // From there on, or after a failure, the host is 
 const MAX_CALLS       = 1000000;
 const MAX_DURATION_MS = 86400000;
 // Of what the visitor sent. Above, any host counts as theirs.
-const MAX_EXAMINED_BYTES = 262144;
+const MAX_EXAMINED_BYTES = 524288; // The request is read twice: as received, and as it is now.
 const MAX_EXAMINED_BODY  = 65536;
 
 /**
@@ -158,9 +158,12 @@ function host_sent_by_visitor( string $host, string $own ): bool {
 		return true; // Anybody can send a pingback, and its XML can write a name in many ways.
 	}
 	// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- only compared in memory; cleaning the values would hide a match.
-	$headers = array_filter( $_SERVER, fn( $name ) => str_starts_with( (string) $name, 'HTTP_' ), ARRAY_FILTER_USE_KEY );
-	$body    = (string) file_get_contents( 'php://input', false, null, 0, MAX_EXAMINED_BODY + 1 );
-	$sent    = array( $_SERVER['REQUEST_URI'] ?? '', $_GET, $_POST, $_COOKIE, $headers, $body );
+	$body = (string) file_get_contents( 'php://input', false, null, 0, MAX_EXAMINED_BODY + 1 );
+	$sent = array( $body );
+	foreach ( array( original_request(), array( $_GET, $_POST, $_COOKIE, array(), $_SERVER ) ) as list( $get, $post, $cookies, , $server ) ) {
+		$headers = array_filter( $server, fn( $name ) => str_starts_with( (string) $name, 'HTTP_' ), ARRAY_FILTER_USE_KEY );
+		array_push( $sent, $server['REQUEST_URI'] ?? '', $get, $post, $cookies, $headers );
+	}
 	// phpcs:enable
 	$text = '';
 	array_walk_recursive(

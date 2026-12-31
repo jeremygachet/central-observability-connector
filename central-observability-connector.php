@@ -63,6 +63,7 @@ if ( null !== incompatibility() ) {
 	return;
 }
 
+original_request( true );
 watch_warnings();
 
 add_action( 'init', __NAMESPACE__ . '\\check_schema', 0, 0 );

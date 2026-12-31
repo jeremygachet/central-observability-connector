@@ -378,7 +378,7 @@ function render_masked( string $text, array $spans ): string {
 /**
  * The text of an error without what may be personal, 300 characters at most, or null: record no message.
  *
- * The only function to call from elsewhere. Its order matters: after a memory error, nothing may be read or compared.
+ * The only function to call from elsewhere to mask a text. Its order matters: after a memory error, nothing may be read or compared.
  *
  * @param string                 $text  Text as PHP gives it (error_get_last(), warning) or message of a WP_Error.
  * @param array<int, mixed>|null $known For the tests only: values used instead of those of the request.
@@ -465,6 +465,22 @@ function address_values( string $address ): array {
 }
 
 /**
+ * The request as PHP received it: $_GET, $_POST, $_COOKIE, $_FILES and $_SERVER. Other plugins change these, or empty them once a form
+ * is handled, and a value must be recognised even then. In memory only; PHP shares the texts, so this copy costs very little.
+ *
+ * @param bool $keep True to keep the current one, once, when this plugin is loaded.
+ * @return array<int, array<int|string, mixed>>
+ */
+function original_request( bool $keep = false ): array {
+	static $original = array( array(), array(), array(), array(), array() );
+	if ( $keep ) {
+		// phpcs:ignore WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- only compared with a text, to hide what it contains.
+		$original = array( $_GET, $_POST, $_COOKIE, $_FILES, $_SERVER );
+	}
+	return $original;
+}
+
+/**
  * What the visitor sent, and who is logged in, to be compared with a message. Only read in memory, never recorded.
  * Null if there is too much of it, or if part of it cannot be read: there must be no message then.
  *
@@ -474,20 +490,23 @@ function address_values( string $address ): array {
 function known_request_values( ?string $body = null ): ?array {
 	try {
 		// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- the raw values are only compared with a text, to hide them.
-		$server  = array_filter( $_SERVER, 'is_string' );
-		$sources = array( $_GET, $_POST, $_COOKIE, array_intersect_key( $server, array_flip( VISITOR_HEADERS ) ) );
-		foreach ( $_FILES as $file ) {
-			$sources[] = array( $file['name'] ?? null, $file['full_path'] ?? null );
-		}
-		$sources[] = address_values( $server['REQUEST_URI'] ?? '' );
-		$sources[] = address_values( '?' . ( $server['QUERY_STRING'] ?? '' ) );
-		// The name of our own site is not personal.
-		$sources[] = array_diff( address_values( $server['HTTP_REFERER'] ?? '' ), array( $server['HTTP_HOST'] ?? '' ) );
+		$sources = array();
+		foreach ( array( original_request(), array( $_GET, $_POST, $_COOKIE, $_FILES, $_SERVER ) ) as list( $get, $post, $cookies, $files, $server ) ) {
+			$server = array_filter( $server, 'is_string' );
+			array_push( $sources, $get, $post, $cookies, array_intersect_key( $server, array_flip( VISITOR_HEADERS ) ) );
+			foreach ( $files as $file ) {
+				$sources[] = array( $file['name'] ?? null, $file['full_path'] ?? null );
+			}
+			$sources[] = address_values( $server['REQUEST_URI'] ?? '' );
+			$sources[] = address_values( '?' . ( $server['QUERY_STRING'] ?? '' ) );
+			// The name of our own site is not personal.
+			$sources[] = array_diff( address_values( $server['HTTP_REFERER'] ?? '' ), array( $server['HTTP_HOST'] ?? '' ) );
 
-		$login     = explode( ' ', $server['HTTP_AUTHORIZATION'] ?? $server['REDIRECT_HTTP_AUTHORIZATION'] ?? '', 2 );
-		$sources[] = $login[1] ?? $login[0];
-		if ( 'basic' === strtolower( $login[0] ) ) {
-			$sources[] = explode( ':', (string) base64_decode( $login[1] ?? '' ), 2 ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- name and password of basic authentication.
+			$login     = explode( ' ', $server['HTTP_AUTHORIZATION'] ?? $server['REDIRECT_HTTP_AUTHORIZATION'] ?? '', 2 );
+			$sources[] = $login[1] ?? $login[0];
+			if ( 'basic' === strtolower( $login[0] ) ) {
+				$sources[] = explode( ':', (string) base64_decode( $login[1] ?? '' ), 2 ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- name and password of basic authentication.
+			}
 		}
 		// PHP only fills $_POST with forms sent by POST.
 		$type = strtolower( $server['CONTENT_TYPE'] ?? '' );
