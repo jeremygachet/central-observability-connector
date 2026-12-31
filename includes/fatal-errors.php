@@ -9,15 +9,31 @@ namespace CentralObservabilityConnector;
 
 defined( 'ABSPATH' ) || exit;
 
-/** Runs first on "shutdown", before another plugin can replace the last PHP error. */
+const MAX_STACK_FRAMES = 10;
+
+/**
+ * Runs first on "shutdown", before another plugin can replace the last PHP error. That error stays in place for the plugins
+ * that read it after us: a handler that answers "handled" keeps our own warnings out of error_get_last().
+ */
 function remember_fatal_error(): void {
-	Request_State::$fatal ??= describe_fatal_error( error_get_last() );
+	$error = error_get_last();
+	if ( null === $error || null !== Request_State::$fatal ) {
+		return;
+	}
+	set_error_handler( fn() => true ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- see above; restored below.
+	try {
+		Request_State::$fatal = describe_fatal_error( $error );
+	} catch ( \Throwable $e ) {
+		return; // The rest of "shutdown" must run.
+	} finally {
+		restore_error_handler();
+	}
 }
 
 /**
- * Type, class, file and line of a fatal error. The message is never kept, as it may contain personal data.
+ * Type, class, file, line and stack of a fatal error. The message is never kept, as it may contain personal data.
  *
- * @param array{type: int, message: string, file: string, line: int}|null $error Result of error_get_last().
+ * @param array{type: int, message: string, file: string, line: int, trace?: mixed}|null $error Result of error_get_last().
  * @return array<string, mixed>|null
  */
 function describe_fatal_error( ?array $error ): ?array {
@@ -43,10 +59,50 @@ function describe_fatal_error( ?array $error ): ?array {
 		&& class_exists( $m[1], false ) && is_subclass_of( $m[1], \Throwable::class ) ) {
 		$fields['fatal_class'] = ( new \ReflectionClass( $m[1] ) )->getName();
 	}
+	$stack = fatal_stack( $error );
 	return $fields + array(
 		'fatal_file' => relative_code_file( $error['file'] ),
 		'fatal_line' => (int) $error['line'],
-	);
+	) + ( $stack ? array( 'fatal_stack' => $stack ) : array() );
+}
+
+/**
+ * The calls that led to a fatal error, innermost first, each as "file(line)". Functions and arguments are never kept: PHP
+ * writes the beginning of each argument in its text.
+ *
+ * @param array{type: int, message: string, file: string, line: int, trace?: mixed} $error Result of error_get_last().
+ * @return string[]
+ */
+function fatal_stack( array $error ): array {
+	$calls = array();
+	if ( E_ERROR === $error['type'] && str_starts_with( $error['message'], 'Uncaught ' ) ) {
+		// The message of the exception comes before its stack, and could imitate one: only the last stack counts.
+		$start = strrpos( $error['message'], "\nStack trace:\n" );
+		$lines = false === $start ? array() : explode( "\n", substr( $error['message'], $start + 14, 65536 ) );
+		foreach ( array_slice( $lines, 0, 100 ) as $line ) {
+			if ( preg_match( '/^#\d+ (.+?)\((\d{1,7})\): /', $line, $m ) ) {
+				$calls[] = array( $m[1], (int) $m[2] );
+			}
+		}
+	} elseif ( is_array( $error['trace'] ?? null ) ) { // From PHP 8.5, for the other fatal errors.
+		foreach ( array_slice( $error['trace'], 0, 100 ) as $call ) {
+			if ( is_string( $call['file'] ?? null ) && is_int( $call['line'] ?? null ) ) {
+				$calls[] = array( $call['file'], $call['line'] );
+			}
+		}
+	}
+	$stack = array();
+	foreach ( $calls as list( $path, $line ) ) {
+		$file = relative_code_file( $path );
+		// "other" and "outside" say nothing, and a made-up line has no real file behind it.
+		if ( str_ends_with( $file, '.php' ) && str_ends_with( wp_normalize_path( $path ), '/' . $file ) && is_file( $path ) ) {
+			$stack[] = "$file($line)";
+			if ( MAX_STACK_FRAMES === count( $stack ) ) {
+				break;
+			}
+		}
+	}
+	return $stack;
 }
 
 /**

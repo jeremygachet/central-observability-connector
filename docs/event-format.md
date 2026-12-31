@@ -60,7 +60,7 @@ Three kinds of text are used below:
 | `http_call_error` | text | If that call failed: `timeout`, `dns`, `connect`, `tls`, `blocked`, `other`, or the status code from 400 (`"503"`) |
 | `mail_failures` | integer | E-mails that WordPress could not hand over, 1,000,000 at most |
 | `mail_message` | message | Of the first failed e-mail |
-| `cron_hook` | text | Scheduled task running at a fatal error, or that failed to be rescheduled. 80 characters of `A-Z a-z 0-9 _ . / -` and `{redacted}` at most, or `other`. Removed if invalid |
+| `cron_hook` | text | Scheduled task running at a fatal error, or the first that could not be rescheduled or removed. 80 characters of `A-Z a-z 0-9 _ . / -` and `{redacted}` at most, or `other`. Removed if invalid |
 | `cron_errors` | integer | Scheduled tasks that could not be rescheduled or removed, 1,000,000 at most |
 | `db_ms` | number | Time in the database, only if the site already sets `SAVEQUERIES`; 86,400,000 at most |
 

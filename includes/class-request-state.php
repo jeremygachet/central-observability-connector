@@ -33,6 +33,27 @@ final class Request_State {
 	public static int $failed_logins = 0;
 
 	/**
+	 * E-mails that WordPress could not hand over.
+	 *
+	 * @var int
+	 */
+	public static int $mail_failures = 0;
+
+	/**
+	 * Scheduled tasks that WordPress could not reschedule or remove.
+	 *
+	 * @var int
+	 */
+	public static int $cron_errors = 0;
+
+	/**
+	 * Name of the first of these tasks, as recorded.
+	 *
+	 * @var string|null
+	 */
+	public static ?string $cron_hook = null;
+
+	/**
 	 * A pull was answered: the request is not recorded.
 	 *
 	 * @var bool

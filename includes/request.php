@@ -17,6 +17,72 @@ function count_failed_login(): void {
 	++Request_State::$failed_logins;
 }
 
+/** WordPress offers the recipient, the subject and the text; they are deliberately not asked for. */
+function count_mail_failure(): void {
+	++Request_State::$mail_failures;
+}
+
+/**
+ * Counts a scheduled task that WordPress could not reschedule or remove. A task that fails both ways counts once: the two
+ * errors then follow each other.
+ *
+ * @param mixed $error Unused.
+ * @param mixed $hook  Name of the task.
+ * @param mixed $event Its schedule and arguments, only compared.
+ */
+function count_cron_error( $error, $hook = '', $event = null ): void {
+	static $previous = null;
+	if ( array( $hook, $event ) === $previous ) {
+		return;
+	}
+	$previous = array( $hook, $event );
+	++Request_State::$cron_errors;
+	Request_State::$cron_hook ??= task_name( $hook );
+}
+
+/**
+ * Name of a scheduled task. What looks like an identifier is redacted: several digits, even in groups ("06-12-34"), or a long
+ * mixture of letters and digits.
+ *
+ * @param mixed $hook Name of the hook.
+ */
+function task_name( $hook ): string {
+	if ( ! is_string( $hook ) || ! preg_match( '#^[A-Za-z0-9_./-]{1,80}$#D', $hook ) ) {
+		return 'other';
+	}
+	$name = (string) preg_replace_callback(
+		'#[A-Za-z0-9]*\d[A-Za-z0-9]*(?:[_./-][A-Za-z0-9]*\d[A-Za-z0-9]*)*|[A-Za-z]{41,}#',
+		fn( $m ) => strlen( $m[0] ) >= 16 || preg_match( '/(?:\d\D*){4}/', $m[0] ) ? '{redacted}' : $m[0],
+		$hook
+	);
+	return '' === $name || strlen( $name ) > 80 ? 'other' : $name;
+}
+
+/**
+ * Name of the scheduled task that a fatal error has just stopped, or null. WordPress leaves its hook at the bottom of the
+ * list of current hooks. An error elsewhere in wp-cron.php leaves another one there ("init"): the variable of its loop tells them apart.
+ */
+function stopped_task(): ?string {
+	$hook = $GLOBALS['wp_current_filter'][0] ?? null;
+	return wp_doing_cron() && null !== $hook && ( $GLOBALS['hook'] ?? null ) === $hook ? task_name( $hook ) : null;
+}
+
+/**
+ * What failed without anybody seeing it: scheduled tasks and e-mails. Empty on an ordinary request.
+ *
+ * @param bool $fatal Whether the request ended in a fatal error. A plain exit() in a task also leaves its hook in the list.
+ * @return array<string, int|string>
+ */
+function background_failures( bool $fatal ): array {
+	return array_filter(
+		array(
+			'mail_failures' => min( 1000000, Request_State::$mail_failures ),
+			'cron_hook'     => ( $fatal ? stopped_task() : null ) ?? Request_State::$cron_hook,
+			'cron_errors'   => min( 1000000, Request_State::$cron_errors ),
+		)
+	);
+}
+
 /** Entry points recognised without looking at the main query, or null. */
 function entry_point_route(): ?string {
 	if ( wp_doing_cron() ) {
@@ -125,7 +191,8 @@ function measurements( ?array $fatal ): array {
 			'memory_peak_mb' => round( memory_get_peak_usage( true ) / 1048576, 1 ),
 			'fatal'          => false,
 		),
-		$fatal ?? array()
+		$fatal ?? array(),
+		background_failures( null !== $fatal )
 	);
 }
 
