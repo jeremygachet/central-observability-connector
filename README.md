@@ -101,6 +101,8 @@ if ( 'https' === ( $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '' ) ) {
   therefore missing. The `page_cache` field names the cache that was recognised.
 - `threat` is a hint, not proof. Only the first 4,096 characters of the address, and the browser name, are examined; not forms or cookies.
   Words typed in common search fields only count when they form an obvious attack.
+- A plugin that adds its own path *under* a WordPress route, such as `/wp/v2/posts/smith`, is not told apart from WordPress: that path is
+  recorded as the plugin declares it.
 - Behind a proxy, WordPress may see the address of the proxy: `ip_reputation` then stays absent. `X-Forwarded-For` is ignored, as
   anyone can forge it.
 - Not recorded: errors before the plugin is loaded, a request during which another plugin calls `exit` in the `shutdown` action or forgets
