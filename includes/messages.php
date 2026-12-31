@@ -2,10 +2,10 @@
 /**
  * Masks personal data in the text of an error message.
  *
- * Two methods, both applied to the original text, so that neither hides something from the other: comparison with the values
- * of the current request, and recognition of shapes (address, number, quoted text…). Whatever either one finds is replaced.
- * Rule for any change: a failure hides, it never shows. Every doubt ends with null, which means "record no message".
- * A name that comes from the database, in plain text, is still let through (see the known limits in tests/message-cases.php).
+ * Two methods: comparison with the values of the current request, and recognition of shapes (address, number, quoted text…).
+ * Both read the same original text and only note positions, so neither hides something from the other.
+ * Rule for any change: a failure hides, it never shows. A text that is hard to read gives null, which means "record no message".
+ * What is still let through is listed under "Known limits" in tests/message-cases.php.
  *
  * @package CentralObservabilityConnector
  */
@@ -15,44 +15,39 @@ namespace CentralObservabilityConnector;
 defined( 'ABSPATH' ) || exit;
 
 const MESSAGE_CHARS          = 300;
+const MESSAGE_BYTES          = 1048576; // Above, there is no message.
 const EXAMINED_MESSAGE_BYTES = 4000;
-// Above these limits there is no message: otherwise, sending one field too many would switch the comparison off.
+// Above these limits there is no message either: otherwise, sending one field too many would switch the comparison off.
 const KNOWN_VALUES = 500;
 const KNOWN_BYTES  = 65536;
-// Bytes compared, at worst, while searching for the known values. Only a request made to be slow needs more.
-const KNOWN_COMPARISONS = 10000000;
+const FOLDED_BYTES = 524288; // One character can become eighteen.
+const WORD_BYTES   = 64; // A longer word is hidden without being compared.
+// Masking needs less than half of this. Running out of memory a second time would stop PHP before the shutdown functions of other plugins.
+const LEAST_FREE_MEMORY = 8388608;
 
 // Parts of an address that WordPress and WooCommerce chose, not the visitor. Hiding "admin" or "cart" everywhere would make messages useless.
 // Only skipped as a whole segment: in /author/jane/ or /cart-of-jane/, the rest is still hidden.
 const STATIC_SEGMENTS = array(
-	...array( 'wp-admin', 'wp-json', 'wp-content', 'wp-includes', 'index.php', 'wp-login.php', 'admin-ajax.php', 'admin-post.php', 'wp-cron.php', 'xmlrpc.php' ),
+	...array( 'https:', 'http:', 'wp-admin', 'wp-json', 'wp-content', 'wp-includes', 'index.php', 'wp-login.php', 'admin-ajax.php', 'admin-post.php', 'wp-cron.php', 'xmlrpc.php' ),
 	...array( 'author', 'category', 'tag', 'page', 'feed', 'cart', 'checkout', 'shop', 'product', 'product-category', 'my-account', 'order-received' ),
 );
 
-// Headers whose value describes the connection or the file wanted, or that are read separately. Any other header may name someone.
-const HARMLESS_HEADERS = 'HOST|COOKIE|REFERER|ORIGIN|(?:PROXY_)?AUTHORIZATION|ACCEPT(?:_\w+)?|SEC_\w+|CONNECTION|KEEP_ALIVE|CACHE_CONTROL|PRAGMA|TE|DNT|PRIORITY|RANGE|EXPECT|UPGRADE\w*|CONTENT_(?:TYPE|LENGTH)|IF_\w+|X_REQUESTED_WITH|X_FORWARDED_(?:PROTO|PORT|HOST|SSL)|X_HTTP_METHOD(?:_OVERRIDE)?';
+// Sentences of PHP itself, without any free part.
+const FIXED_SENTENCES = '/^(?:Allowed memory size of \d{1,15} bytes exhausted \(tried to allocate \d{1,15} bytes\)|Maximum execution time of \d{1,6} seconds? exceeded)$/D';
 
-// "plain letters:variants". PHP may lack mbstring and intl, and code often removes accents: "Élodie" must also match "elodie".
-const LETTER_VARIANTS =
-	'a:ÀÁÂÃÄÅàáâãäåĀāĂăĄąǍǎẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặ ae:Ææ c:ÇçĆćĈĉĊċČč e:ÈÉÊËèéêëĒēĔĕĖėĘęĚěẸẹẺẻẼẽẾếỀềỂểỄễỆệ '
-	. 'i:ÌÍÎÏìíîïĨĩĪīĬĭĮįİıǏǐỈỉỊị d:ÐðĎďĐđ n:ÑñŃńŅņŇňŊŋ o:ÒÓÔÕÖØòóôõöøŌōŎŏŐőƠơǑǒỌọỎỏỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợ '
-	. 'u:ÙÚÛÜùúûüŨũŪūŬŭŮůŰűŲųƯưǓǔǕǖǗǘǙǚǛǜỤụỦủỨứỪừỬửỮữỰự y:ÝýÿŶŷŸỲỳỴỵỶỷỸỹ th:Þþ ss:ßẞ g:ĜĝĞğĠġĢģǦǧ h:ĤĥĦħ ij:Ĳĳ j:Ĵĵ k:Ķķĸ '
-	. 'l:ĹĺĻļĽľĿŀŁł oe:Œœ r:ŔŕŖŗŘř s:ŚśŜŝŞşŠšſȘș t:ŢţŤťŦŧȚț w:Ŵŵ z:ŹźŻżŽž ʼn:ŉ α:ΆΑά ε:ΈΕέ η:ΉΗή ι:ΊΐΙΪίϊ ο:ΌΟό υ:ΎΥΫΰϋύ ω:ΏΩώ '
-	. 'β:Β γ:Γ δ:Δ ζ:Ζ θ:Θ κ:Κ λ:Λ μ:Μ ν:Ν ξ:Ξ π:Π ρ:Ρ σ:Σς τ:Τ φ:Φ χ:Χ ψ:Ψ е:ЀЁЕѐё ђ:Ђ г:ЃГѓ є:Є ѕ:Ѕ і:ІЇї ј:Ј љ:Љ њ:Њ ћ:Ћ '
-	. 'к:ЌКќ и:ЍИЙйѝ у:ЎУў џ:Џ а:А б:Б в:В д:Д ж:Ж з:З л:Л м:М н:Н о:О п:П р:Р с:С т:Т ф:Ф х:Х ц:Ц ч:Ч ш:Ш щ:Щ ъ:Ъ ы:Ы ь:Ь э:Э '
-	. 'ю:Ю я:Я ґ:Ґ';
+const VISITOR_HEADERS = array( 'REMOTE_ADDR', 'REMOTE_USER', 'PHP_AUTH_USER', 'PHP_AUTH_PW', 'HTTP_X_FORWARDED_FOR', 'HTTP_FORWARDED', 'HTTP_CLIENT_IP', 'HTTP_X_REAL_IP', 'HTTP_CF_CONNECTING_IP', 'HTTP_USER_AGENT', 'HTTP_X_WP_NONCE' );
 
 /**
  * The preg_ functions answer null or false after an error. Here an error always becomes an exception, hence no message.
  *
- * @param string          $pattern     Pattern.
- * @param string|\Closure $replacement Text or function.
- * @param string          $text        Text.
+ * @param string $pattern     Pattern.
+ * @param string $replacement Text.
+ * @param string $text        Text.
  * @throws \UnexpectedValueException After an error of the regex engine.
  */
-function replace_or_fail( string $pattern, string|\Closure $replacement, string $text ): string {
-	$result = is_string( $replacement ) ? preg_replace( $pattern, $replacement, $text ) : preg_replace_callback( $pattern, $replacement, $text );
-	if ( ! is_string( $result ) || PREG_NO_ERROR !== preg_last_error() ) {
+function replace_or_fail( string $pattern, string $replacement, string $text ): string {
+	$result = preg_replace( $pattern, $replacement, $text );
+	if ( ! is_string( $result ) ) {
 		throw new \UnexpectedValueException( 'regex' );
 	}
 	return $result;
@@ -86,15 +81,6 @@ function found_or_fail( string $pattern, string $text ): bool {
 		throw new \UnexpectedValueException( 'regex' );
 	}
 	return 1 === $found;
-}
-
-/**
- * Sentences of PHP itself, without any free part.
- *
- * @param string $text Message.
- */
-function is_fixed_php_sentence( string $text ): bool {
-	return 1 === preg_match( '/^(?:Allowed memory size of \d{1,15} bytes exhausted \(tried to allocate \d{1,15} bytes\)|Maximum execution time of \d{1,6} seconds? exceeded)$/D', $text );
 }
 
 /**
@@ -132,147 +118,21 @@ function cut_message( string $text ): string {
 }
 
 /**
- * Reads invalid bytes as Latin-1. Removing them would turn "André" into "Andr", which no longer matches the value sent.
+ * The message on one line, without HTML entities or invisible characters.
  *
  * @param string $text Text.
- */
-function repair_utf8( string $text ): string {
-	if ( 1 === preg_match( '//u', $text ) ) {
-		return $text;
-	}
-	$valid = '[\x00-\x7F]++|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]'
-		. '|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2}';
-	return replace_or_fail(
-		'/((?:' . $valid . ')++)|(.)/s',
-		function ( array $m ): string {
-			if ( ! isset( $m[2] ) ) {
-				return $m[1];
-			}
-			$byte = ord( $m[2] );
-			// Curly quotes of Windows.
-			return array(
-				0x91 => "'",
-				0x92 => "'",
-				0x93 => '"',
-				0x94 => '"',
-			)[ $byte ] ?? chr( 0xC0 | $byte >> 6 ) . chr( 0x80 | $byte & 0x3F );
-		},
-		$text
-	);
-}
-
-/**
- * Undoes HTML entities and \u00e9, twice at most: WordPress writes some e-mail addresses and quotes that way.
- * A space stays encoded, as it would end an address too early and let the rest of it through.
- *
- * @param string $text Valid UTF-8.
- */
-function decode_escapes( string $text ): string {
-	$visible = function ( mixed $plain, string $original ): string {
-		// Format characters (zero-width space…) would split a name or an address in two: they go, encoded or not.
-		$plain = is_string( $plain ) ? replace_or_fail( '~\p{Cf}++~u', '', $plain ) : null;
-		return '' === $plain || ( null !== $plain && found_or_fail( '~^[^\s\p{C}\p{Z}]++$~Du', $plain ) ) ? $plain : $original;
-	};
-	for ( $i = 0; $i < 2; $i++ ) {
-		if ( ! str_contains( $text, '&' ) && ! str_contains( $text, '\\u' ) ) {
-			break;
-		}
-		$text = replace_or_fail(
-			'~&(?:#\d{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]{1,31});~i',
-			fn( array $m ): string => $visible( html_entity_decode( $m[0], ENT_QUOTES | ENT_HTML5, 'UTF-8' ), $m[0] ),
-			$text
-		);
-		$text = replace_or_fail( '~(?:\\\\u[0-9a-fA-F]{4})++~', fn( array $m ): string => $visible( json_decode( '"' . $m[0] . '"' ), $m[0] ), $text );
-	}
-	return $text;
-}
-
-/**
- * Valid UTF-8 without escapes or invisible characters. Only "\n" is kept, between known values.
- *
- * @param string $text Text.
+ * @throws \UnexpectedValueException If the text is not UTF-8, or still contains an encoded character.
  */
 function clean_text( string $text ): string {
-	$text = decode_escapes( repair_utf8( $text ) );
-	if ( ! found_or_fail( '/[\x80-\xFF]/', $text ) ) {
-		return trim( replace_or_fail( '~[\x00-\x09\x0B-\x20\x7F]++~', ' ', $text ) ); // Same result, ten times faster.
+	$blanks = '~[^\s\p{C}\p{Z}]++~u'; // Fails if the text is not UTF-8.
+	$plain  = html_entity_decode( html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+	// An encoded space would cut a link in two. The other forms are entities, \u00e9, \xE9, =C3=A9, and UTF-8 read as Latin-1.
+	if ( replace_or_fail( $blanks, '', $text ) !== replace_or_fail( $blanks, '', $plain )
+		|| found_or_fail( '~&#?[a-z0-9]{1,31};|\\\\u[0-9a-f]{4}|u00[c-f][0-9a-f]|\\\\x[0-9a-f]{2}|=[0-9a-f]{2}=[0-9a-f]{2}|\x{C3}~iu', str_replace( 'ã', '', $plain ) ) ) {
+		throw new \UnexpectedValueException( 'encoded' );
 	}
-	return trim( replace_or_fail( '~(?:(?!\n)[\s\p{C}\p{Z}])++~u', ' ', replace_or_fail( '~\p{Cf}++~u', '', $text ) ) );
-}
-
-/**
- * Table for strtr(), from LETTER_VARIANTS.
- *
- * @return array<string, string>
- */
-function letter_table(): array {
-	static $table = null;
-	if ( null === $table ) {
-		$table = array();
-		foreach ( explode( ' ', LETTER_VARIANTS ) as $row ) {
-			list( $plain, $variants ) = explode( ':', $row, 2 );
-			foreach ( matches_or_fail( '~.~u', $variants ) as $m ) {
-				$table[ $m[0][0] ] = $plain;
-			}
-		}
-	}
-	return $table;
-}
-
-/**
- * Text without case or accents, whether an accent is part of its letter or a character of its own.
- *
- * @param string $text Valid UTF-8.
- */
-function fold( string $text ): string {
-	if ( found_or_fail( '/[\x80-\xFF]/', $text ) ) {
-		if ( class_exists( 'Normalizer', false ) ) {
-			$normal = \Normalizer::normalize( $text, \Normalizer::FORM_KD );
-			$text   = is_string( $normal ) ? $normal : $text;
-		}
-		if ( function_exists( 'mb_strtolower' ) ) {
-			$text = mb_strtolower( $text, 'UTF-8' );
-		}
-		$text = replace_or_fail( '~[\p{M}\p{Cf}]++~u', '', strtr( $text, letter_table() ) );
-	}
-	// Not strtolower(): before PHP 8.2, it depends on the locale and can damage UTF-8.
-	return strtr( $text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz' );
-}
-
-/**
- * The folded text and, for each of its bytes, where the original character starts and ends. Characters written as in an address
- * (%C3%A9, or %25C3%25A9 when encoded twice) are decoded here, not in the message itself: a space would cut a link in two.
- *
- * @param string $text Valid UTF-8.
- * @return array{0: string, 1: int[], 2: int[]}
- */
-function fold_with_positions( string $text ): array {
-	$folded  = '';
-	$starts  = array();
-	$ends    = array();
-	$cache   = array();
-	$encoded = '%(?:25){0,2}(?:[c-f][0-9a-f](?:%(?:25){0,2}[89ab][0-9a-f]){1,3}|[0-9a-f]{2})';
-	foreach ( matches_or_fail( '~(' . $encoded . ')|(?:(?!' . $encoded . ')[\x00-\x7F])++|[^\x00-\x7F]~iu', $text ) as $m ) {
-		list( $piece, $at ) = $m[0];
-		$is_encoded         = isset( $m[1] );
-		$ascii              = ! $is_encoded && ord( $piece ) < 0x80;
-		if ( $ascii ) {
-			$new = fold( $piece );
-		} else {
-			$cache[ $piece ] ??= fold( $is_encoded ? repair_utf8( rawurldecode( rawurldecode( rawurldecode( $piece ) ) ) ) : $piece );
-			$new               = $cache[ $piece ];
-		}
-		if ( '' === $new && $ends ) {
-			$ends[ count( $ends ) - 1 ] = $at + strlen( $piece ); // A separate accent belongs to the letter before it.
-		}
-		$length = strlen( $new );
-		for ( $i = 0; $i < $length; $i++ ) {
-			$starts[] = $ascii ? $at + $i : $at;
-			$ends[]   = $ascii ? $at + $i + 1 : $at + strlen( $piece );
-		}
-		$folded .= $new;
-	}
-	return array( $folded, $starts, $ends );
+	// Zero-width characters go first: they can split a name or an address.
+	return trim( replace_or_fail( '~[\s\p{C}\p{Z}]++~u', ' ', replace_or_fail( '~\p{Cf}++~u', '', $plain ) ) );
 }
 
 /**
@@ -285,58 +145,71 @@ function char_count( string $text ): int {
 }
 
 /**
- * What to look for because of the known values: each one as written, decoded or without slashes, and each of its words.
- * They are prepared together, one per line: one by one, 500 values would take fifty milliseconds.
+ * Text without case or accents: "ÉLODIE" and "elodie" become the same.
  *
- * @param string[] $values Values sent.
- * @return array{0: array<string, bool>, 1: array<string, bool>} Texts of 2 or 3 characters, only replaced as whole words; then the others.
- * @throws \UnexpectedValueException After an error of the regex engine.
+ * @param string $text Text.
+ * @throws \UnexpectedValueException If the text is not UTF-8, is too long, or has letters that this PHP cannot compare.
  */
-function known_needles( array $values ): array {
-	$forms = array();
-	foreach ( $values as $value ) {
-		// The text is compared with its "%XX" decoded, so the encoded form would never be found.
-		$forms[] = rawurldecode( $value );
-		if ( str_contains( $value, '\\' ) ) {
-			$forms[] = stripslashes( $value );
+function fold( string $text ): string {
+	if ( found_or_fail( '~[^\x00-\x7F]~u', $text ) ) {
+		$complete = class_exists( 'Normalizer' ) && function_exists( 'mb_convert_case' );
+		if ( $complete ) {
+			$text = (string) \Normalizer::normalize( mb_convert_case( $text, MB_CASE_FOLD, 'UTF-8' ), \Normalizer::FORM_KD );
 		}
-		if ( false !== strpbrk( $value, '%+' ) ) {
-			$forms[] = urldecode( urldecode( $value ) );
+		$text = replace_or_fail( '~[\p{M}\p{Cf}]++~u', '', $text );
+		if ( function_exists( 'remove_accents' ) ) {
+			$text = remove_accents( $text, 'en_US' ); // The language matters: "ä" becomes "ae" in German.
 		}
-	}
-	$lines = fold( clean_text( implode( "\n", str_replace( "\n", ' ', array_unique( $forms ) ) ) ) );
-	$words = preg_split( found_or_fail( '/[\x80-\xFF]/', $lines ) ? '~[^\p{L}\p{N}]++~u' : '~[^a-z0-9]++~', $lines, -1, PREG_SPLIT_NO_EMPTY );
-	if ( false === $words ) {
-		throw new \UnexpectedValueException( 'regex' );
-	}
-	$words    = array_fill_keys( $words, true );
-	$whole    = array();
-	$anywhere = array();
-	foreach ( array_keys( $words ) as $word ) {
-		$word  = (string) $word; // PHP turns the key "1234" into a number.
-		$chars = strlen( $word );
-		if ( $chars < 16 && strspn( $word, 'abcdefghijklmnopqrstuvwxyz0123456789' ) < $chars ) {
-			$chars = char_count( $word );
-		}
-		// Some scripts have no space between words: there, a name of two characters would never be a whole word.
-		if ( $chars >= 4 || ( $chars >= 2 && strlen( $word ) > $chars
-			&& found_or_fail( '~[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]~u', $word ) ) ) {
-			$anywhere[ $word ] = true;
-		} elseif ( $chars >= 2 ) {
-			$whole[ $word ] = true;
+		if ( ! $complete && found_or_fail( '~(?![\x00-\x7F])[\p{L}\p{N}]~u', $text ) ) {
+			throw new \UnexpectedValueException( 'letters' );
 		}
 	}
-	foreach ( explode( "\n", $lines ) as $line ) {
-		$line = trim( $line );
-		if ( ! isset( $words[ $line ] ) && strlen( $line ) >= 2 && char_count( substr( $line, 0, 16 ) ) >= 2 ) {
-			$anywhere[ $line ] = true;
-		}
+	if ( '' === $text || strlen( $text ) > FOLDED_BYTES ) {
+		throw new \UnexpectedValueException( 'size' );
 	}
-	return array( $whole, $anywhere );
+	// Not strtolower(): before PHP 8.2, it depends on the locale.
+	return strtr( $text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz' );
 }
 
 /**
- * Where the values of the request are in the text. A span is its start, its end and the name of its placeholder.
+ * The folded words of a text, as keys.
+ *
+ * @param string $text Text.
+ * @return array<int|string, true>
+ * @throws \UnexpectedValueException After an error of the regex engine.
+ */
+function folded_words( string $text ): array {
+	$words = preg_split( '~[^\p{L}\p{N}]++~u', fold( $text ), -1, PREG_SPLIT_NO_EMPTY );
+	if ( false === $words ) {
+		throw new \UnexpectedValueException( 'regex' );
+	}
+	return array_fill_keys( $words, true );
+}
+
+/**
+ * Whether a word of the message was sent: the whole word, or four characters or more of it.
+ *
+ * @param string                  $word Folded word.
+ * @param array<int|string, true> $sent Folded words sent.
+ */
+function is_sent( string $word, array $sent ): bool {
+	$size = strlen( $word );
+	if ( $size > WORD_BYTES || ( isset( $sent[ $word ] ) && char_count( $word ) > 1 ) ) {
+		return true;
+	}
+	for ( $at = 0; $at < $size - 3; $at++ ) {
+		for ( $length = 4; $length <= $size - $at; $length++ ) {
+			$piece = substr( $word, $at, $length );
+			if ( isset( $sent[ $piece ] ) && char_count( $piece ) >= 4 ) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/**
+ * Where the values of the request are in the message. A span is its start, its end and the name of its placeholder.
  *
  * @param string            $text  Clean text.
  * @param array<int, mixed> $known Values.
@@ -344,189 +217,112 @@ function known_needles( array $values ): array {
  * @throws \UnexpectedValueException If there are too many values, or something else than text and numbers.
  */
 function known_spans( string $text, array $known ): array {
-	$bytes  = 0;
-	$values = array();
-	if ( count( $known ) > KNOWN_VALUES ) {
+	$texts = array_filter( $known, 'is_scalar' );
+	$raw   = implode( "\n", $texts );
+	if ( count( $known ) > KNOWN_VALUES || count( $known ) !== count( $texts ) || strlen( $raw ) > KNOWN_BYTES + KNOWN_VALUES
+		|| found_or_fail( '~\\\\u[0-9a-f]{4}~i', $raw ) ) {
 		throw new \UnexpectedValueException( 'values' );
 	}
-	foreach ( $known as $value ) {
-		if ( ! is_string( $value ) && ! is_int( $value ) && ! is_float( $value ) ) {
-			throw new \UnexpectedValueException( 'type' );
-		}
-		$values[] = (string) $value;
-		$bytes   += strlen( (string) $value );
-		if ( $bytes > KNOWN_BYTES ) {
-			throw new \UnexpectedValueException( 'bytes' );
-		}
+	$once = urldecode( $raw );
+	$sent = array();
+	foreach ( array_unique( array( $raw, $once, urldecode( $once ), html_entity_decode( $raw, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) as $form ) {
+		$sent += '' === $form ? array() : folded_words( $form );
 	}
-	list( $whole, $anywhere ) = known_needles( $values );
-
-	list( $folded, $starts, $ends ) = fold_with_positions( $text );
+	// These scripts have no space between words: any text of theirs that was sent hides all theirs in the message.
+	$unspaced = '~[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]~u';
+	$no_space = found_or_fail( $unspaced, $once );
 
 	$spans = array();
-	foreach ( matches_or_fail( '~[\p{L}\p{N}]++~u', $folded ) as $m ) {
-		list( $word, $at ) = $m[0];
-		if ( isset( $whole[ $word ] ) ) {
-			$spans[] = array( $starts[ $at ], $ends[ $at + strlen( $word ) - 1 ], 'request' );
+	foreach ( matches_or_fail( '~(?:%[0-9a-f]{2}|[\p{L}\p{N}\p{M}])++~iu', $text ) as $m ) {
+		list( $part, $at ) = $m[0];
+		// "%Be" may start a name or be an encoded byte: both readings count, and one that makes no sense hides the word.
+		$plain  = rawurldecode( rawurldecode( rawurldecode( $part ) ) );
+		$hidden = 1 !== preg_match( '//u', $plain ) || ( $no_space && found_or_fail( $unspaced, $plain ) );
+		foreach ( $hidden ? array() : folded_words( $part . ' ' . $plain ) as $word => $unused ) {
+			$hidden = $hidden || is_sent( (string) $word, $sent );
+		}
+		if ( $hidden ) {
+			$spans[] = array( $at, $at + strlen( $part ), 'request' );
 		}
 	}
-	// Most values are ruled out without a search, because four bytes in a row are not in the text.
-	$size  = strlen( $folded );
-	$parts = array();
-	for ( $i = $size - 4; $i >= 0; $i-- ) {
-		$parts[ substr( $folded, $i, 4 ) ] = true;
-	}
-	$comparisons = 0;
-	foreach ( array_keys( $anywhere ) as $needle ) {
-		$needle = (string) $needle; // PHP turns the key "1234" into a number.
-		$length = strlen( $needle );
-		if ( $length > $size ) {
-			continue;
+	// Values that are not a single word are also searched for as written: a password may contain no word at all.
+	$lower = strtolower( $text );
+	foreach ( array_unique( array_merge( $texts, array_map( fn( mixed $value ): string => stripslashes( (string) $value ), $texts ) ) ) as $value ) {
+		$value = strtolower( trim( (string) $value ) );
+		$size  = strlen( $value );
+		$at    = $size > 1 && $size <= WORD_BYTES && found_or_fail( '~[^\p{L}\p{N}]~u', $value ) ? strpos( $lower, $value ) : false;
+		while ( false !== $at ) {
+			$spans[] = array( $at, $at + $size, 'request' );
+			$at      = strpos( $lower, $value, $at + $size );
 		}
-		if ( $length >= 4 && ! isset( $parts[ substr( $needle, -4 ) ] ) ) {
-			continue;
-		}
-		for ( $i = 0; $i + 4 <= $length; $i += 4 ) {
-			if ( ! isset( $parts[ substr( $needle, $i, 4 ) ] ) ) {
-				continue 2;
-			}
-		}
-		$at = 0;
-		do {
-			$from         = $at;
-			$at           = strpos( $folded, $needle, $from );
-			$comparisons += $length * ( ( false === $at ? $size : $at + 1 ) - $from );
-			if ( $comparisons > KNOWN_COMPARISONS ) {
-				throw new \UnexpectedValueException( 'comparisons' );
-			}
-			if ( false !== $at ) {
-				$spans[] = array( $starts[ $at ], $ends[ $at + $length - 1 ], 'request' );
-				$at     += $length;
-			}
-		} while ( false !== $at );
 	}
 	return $spans;
 }
 
 /**
- * Quoted parts. A quote that is never closed hides the rest. One that closes nothing means that a value contained a quote:
- * everything since the previous quoted part is then hidden.
+ * One quoted part, from the first quotation mark to the last: a value may contain marks, so pairs prove nothing.
  *
  * @param string $text Clean text.
  * @return array<int, array{0: int, 1: int, 2: string}>
  */
 function quoted_spans( string $text ): array {
-	$closing = array(
-		'"' => '"',
-		"'" => "'",
-		'`' => "`'´",
-		'´' => '´',
-		'‘' => '’',
-		'’' => '’',
-		'‚' => '‘’',
-		'“' => '”"',
-		'”' => '”',
-		'„' => '“”"',
-		'«' => '»',
-		'»' => '«',
-		'‹' => '›',
-		'›' => '‹',
-		'「' => '」',
-		'『' => '』',
-	);
-	$spans   = array();
-	$last    = array();
-	$open    = null;
-	$start   = 0;
-	$letter  = '[\p{L}\p{N}\p{M}_]';
-	foreach ( matches_or_fail( '~(?:(?<=(' . $letter . '))|)(["\'`´‘’‚“”„«»‹›「」『』])(?=(' . $letter . ')|)~u', $text ) as $m ) {
-		list( $mark, $at ) = $m[2];
-		$after_letter      = '' !== $m[1][0];
-		$before_letter     = '' !== ( $m[3][0] ?? '' );
-		$end               = $at + strlen( $mark );
-		$ambiguous         = in_array( $mark, array( '"', "'", '`', '’' ), true );
-		if ( null !== $open ) {
-			$escaped = 1 === strspn( strrev( substr( $text, $start, $at - $start ) ), '\\' ) % 2;
-			if ( str_contains( $closing[ $open ] ?? '', $mark ) && ! $escaped && ! ( $ambiguous && $before_letter ) ) {
-				$last[ $mark ] = count( $spans );
-				$spans[]       = array( $start, $end, 'quoted' );
-				$open          = null;
-			}
-			continue;
-		}
-		$apostrophe = in_array( $mark, array( "'", '’' ), true );
-		if ( $after_letter && ! $before_letter && isset( $last[ $mark ] ) ) {
-			$spans[ $last[ $mark ] ][1] = $end;
-		} elseif ( ! $after_letter || ! $apostrophe ) {
-			$open  = $mark;
-			$start = $at;
-		}
+	// Not marks: the apostrophes of "isn't", "it's", "l'image", "jusqu'ici".
+	$apostrophe = '(?<=[a-z])[\'’](?:[tsdm]|re|ve|ll)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:[cdjlmnst]|[a-z]{0,6}qu|aujourd)[\'’](?=\p{L})';
+	$marks      = matches_or_fail( '~(?:' . $apostrophe . ')(*SKIP)(*FAIL)|[\'"`´‘’‚‛“”„‟«»‹›「」『』＂＇]~iu', $text );
+	if ( ! $marks ) {
+		return array();
 	}
-	if ( null !== $open ) {
-		$spans[] = array( $start, strlen( $text ), 'quoted' );
+	list( $mark, $at ) = end( $marks )[0];
+	$start             = $marks[0][0][1];
+	$end               = $at + strlen( $mark );
+	// Not closed: an odd number, or a last mark that looks like an opening one.
+	if ( count( $marks ) % 2 || found_or_fail( '~^[\p{L}\p{N}]~u', substr( $text, $end ) )
+		|| ( ! in_array( $mark, array( '»', '”', '’', '›' ), true ) && found_or_fail( '~[\s(=]$~D', substr( $text, 0, $at ) ) ) ) {
+		$end = strlen( $text );
 	}
-	return $spans;
+	// A first mark right after a letter closes something: an apostrophe before it was the opening one.
+	return array( array( found_or_fail( '~[\p{L}\p{N}]$~Du', substr( $text, 0, $start ) ) ? 0 : $start, $end, 'quoted' ) );
 }
 
 /**
- * Parts recognised by their shape. Every repetition is possessive or bounded, so that no text causes endless backtracking.
+ * Parts recognised by their shape. Every repetition is possessive, bounded or used once, so that no text causes endless backtracking.
  *
  * @param string $text Clean text.
  * @return array<int, array{0: int, 1: int, 2: string}>
  */
 function shape_spans( string $text ): array {
-	$spans = array();
-	$add   = function ( string $part, int $at, string $label ) use ( &$spans ): void {
-		$part = rtrim( $part, '.,;:)]}' ); // Punctuation of the sentence.
-		if ( '' !== $part ) {
-			$spans[] = array( $at, $at + strlen( $part ), $label );
+	$spans    = array();
+	$patterns = array(
+		// PHP writes "function(argument): ", and the argument may contain spaces and brackets.
+		// COMMIT: if the first one is not followed by "): ", no other is.
+		array( 'path', '~\w\((?!\))(*COMMIT)\K.+(?=\)(?:: |:?$))~u' ),
+		array( 'path', '~\w\(\K[^)]++$~Du' ),
+		// Absolute path, of Windows too: up to the last word with a slash, then up to the last file name.
+		array( 'path', '~(?<![\p{L}\p{N}_<])(?:[a-z]:[\\\\/]|\\\\\\\\|/)[^\s>]\S*+(?:.*[/\\\\]\S*+)?(?:.*\.[a-z0-9]{2,5}(?![\p{L}\p{N}]))?~iu' ),
+		array( 'email', '~(?<!\S)\S++ @ ?\S++~u' ),
+		array( 'ip', '~\d{1,3}(?:\.\d{1,3}){3,}+~u' ),
+		array( 'ip', '~[0-9a-f:.]{3,}+(?:%\w{1,20}+)?~iu', '~^(?=.*\d)[^:]*+:[^:]*+:|^(?:[^:]*+:){3}~u' ), // "A::B" is a method.
+		array( 'token', '#[\p{L}\p{N}_+/=.$~-]{16,}+#u', '~^(?=.*\p{L}).*\p{N}~u' ),
+		array( 'number', '~\+?\d(?:[ .,()/_\x{2010}-\x{2015}\x{2212}-]{0,3}\d){3,}+~u' ),
+	);
+	foreach ( $patterns as $row ) {
+		foreach ( matches_or_fail( $row[1], $text ) as $m ) {
+			$part = rtrim( $m[0][0], '.,;:)]}' ); // Punctuation of the sentence.
+			if ( '' !== $part && ( ! isset( $row[2] ) || found_or_fail( $row[2], $part ) ) ) {
+				$spans[] = array( $m[0][1], $m[0][1] + strlen( $part ), $row[0] );
+			}
 		}
-	};
-
-	// Links. The scheme is found backwards from "://", which needs no backtracking.
-	foreach ( matches_or_fail( '~://\S*+~u', $text ) as $m ) {
-		$scheme  = strspn( strrev( substr( $text, 0, $m[0][1] ) ), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-' );
-		$spans[] = array( $m[0][1] - $scheme, $m[0][1] + strlen( $m[0][0] ), 'url' );
 	}
-
-	// Words that contain an address of some kind.
+	// Words that contain an address. A relative path counts: a file name may be that of a person.
 	foreach ( matches_or_fail( '~[^\s<>(),]++~u', $text ) as $m ) {
-		list( $word, $at ) = $m[0];
-		if ( strlen( $word ) > 1 && found_or_fail( '~@|＠|﹫|%(?:25){0,3}40~iu', $word ) ) {
-			$add( $word, $at, 'email' );
-		} elseif ( found_or_fail( '~www\.|\.[\p{L}\p{N}-]{2,63}+(?::\d{1,5}+)?/|[?&][^=&]{1,64}+=|%(?:25){0,3}3a%(?:25){0,3}2f~iu', $word ) ) {
-			$add( $word, $at, 'url' );
+		$word = rtrim( $m[0][0], '.,;:)]}' );
+		if ( strlen( $m[0][0] ) > 1 && found_or_fail( '~@|＠|﹫|%(?:25){0,3}40|=40[a-z]~iu', $m[0][0] ) ) {
+			$spans[] = array( $m[0][1], $m[0][1] + strlen( $m[0][0] ), 'email' );
+		} elseif ( found_or_fail( '~://|www\.|\.[\p{L}\p{N}-]{2,63}+(?::\d{1,5}+)?/|[?&][^=&]{1,64}+=|%(?:25){0,3}3a%(?:25){0,3}2f~iu', $m[0][0] ) ) {
+			$spans[] = array( $m[0][1], $m[0][1] + strlen( $m[0][0] ), 'url' );
 		} elseif ( found_or_fail( '~/[^/]*+/|/[^/.]*+\.[a-z0-9]{2,5}~iu', $word ) ) {
-			$add( $word, $at, 'path' ); // Relative path: a file name may be that of a person.
+			$spans[] = array( $m[0][1], $m[0][1] + strlen( $word ), 'path' );
 		}
-	}
-
-	// Absolute paths, of Windows too. A folder or a file name may contain a few spaces.
-	$name = ' [^\s/\\\\]{1,60}+';
-	foreach ( matches_or_fail( '~(?<![\p{L}\p{N}_<])(?:[a-z]:[\\\\/]|\\\\\\\\|/)[^\s>]\S*+(?:(?:' . $name . '){1,3}[/\\\\]\S*+)*+(?:(?:' . $name . '){0,2} [^\s/\\\\.]{1,60}+\.[a-z0-9]{2,5}+(?![\p{L}\p{N}]))?~iu', $text ) as $m ) {
-		$add( $m[0][0], $m[0][1], 'path' );
-	}
-
-	// Also inside a longer number, such as "v1.203.0.113.7".
-	foreach ( matches_or_fail( '~\d{1,3}(?:\.\d{1,3}){3,}+~u', $text ) as $m ) {
-		$add( $m[0][0], $m[0][1], 'ip' );
-	}
-	foreach ( matches_or_fail( '~(?:(?<=([\p{L}\p{N}_]))|)([0-9a-f:.]{2,}+)(?:%\w{1,20}+)?(?=([\p{L}\p{N}_])|)~iu', $text ) as $m ) {
-		$colons = substr_count( $m[2][0], ':' );
-		$inside = '' !== $m[1][0] || '' !== ( $m[3][0] ?? '' );
-		// "A::B" is a method, and "file.php:12:3" a place in a file.
-		if ( $colons >= 4 || ( $colons >= ( $inside ? 3 : 2 ) && false !== strpbrk( $m[2][0], '0123456789' ) ) ) {
-			$spans[] = array( $m[0][1], $m[0][1] + strlen( $m[0][0] ), 'ip' );
-		}
-	}
-
-	foreach ( matches_or_fail( '#[\p{L}\p{N}_+/=~-]{16,}+#u', $text ) as $m ) {
-		if ( found_or_fail( '~\p{L}~u', $m[0][0] ) && found_or_fail( '~\p{N}~u', $m[0][0] ) ) {
-			$add( $m[0][0], $m[0][1], 'token' );
-		}
-	}
-	foreach ( matches_or_fail( '~\+?\d(?:[ .,()/_\x{2010}-\x{2015}\x{2212}-]{0,3}\d){3,}+~u', $text ) as $m ) {
-		$add( $m[0][0], $m[0][1], 'number' );
 	}
 	return $spans;
 }
@@ -555,11 +351,12 @@ function render_masked( string $text, array $spans ): string {
 		}
 	}
 
+	$first  = fn( string $part, int $count ): string => matches_or_fail( '~^.{0,' . $count . '}~us', $part )[0][0][0];
 	$result = '';
 	$room   = MESSAGE_CHARS;
 	$at     = 0;
 	foreach ( $groups as list( $start, $end, $label ) ) {
-		$kept        = first_chars( substr( $text, $at, $start - $at ), $room );
+		$kept        = $first( substr( $text, $at, $start - $at ), $room );
 		$room       -= char_count( $kept );
 		$result     .= $kept;
 		$placeholder = '{' . $label . '}';
@@ -570,35 +367,32 @@ function render_masked( string $text, array $spans ): string {
 		$room   -= strlen( $placeholder );
 		$at      = $end;
 	}
-	return trim( $result . first_chars( substr( $text, $at ), $room ) );
+	return trim( $result . $first( substr( $text, $at ), $room ) );
 }
 
 /**
- * The first characters of a text.
+ * The text of an error without what may be personal, 300 characters at most, or null: record no message.
  *
- * @param string $text  Valid UTF-8.
- * @param int    $count Number of characters.
- */
-function first_chars( string $text, int $count ): string {
-	return matches_or_fail( '~^.{0,' . $count . '}~us', $text )[0][0][0];
-}
-
-/**
- * The message without what may be personal, 300 characters at most. Null: record no message.
+ * The only function to call from elsewhere. Its order matters: after a memory error, nothing may be read or compared.
  *
- * @param string                 $text  Message, or the whole text of error_get_last().
- * @param array<int, mixed>|null $known Result of known_request_values(). Null, "too many values", gives no message.
+ * @param string                 $text  Text as PHP gives it (error_get_last(), warning) or message of a WP_Error.
+ * @param array<int, mixed>|null $known For the tests only: values used instead of those of the request.
  */
-function mask_message( string $text, ?array $known ): ?string {
+function mask_message( string $text, ?array $known = null ): ?string {
 	try {
-		$text = extract_message( $text );
-		if ( null === $text || is_fixed_php_sentence( $text ) ) {
+		$text = strlen( $text ) > MESSAGE_BYTES ? null : extract_message( $text );
+		if ( null === $text || 1 === preg_match( FIXED_SENTENCES, $text ) ) {
 			return $text;
 		}
-		if ( null === $known ) {
+		$limit = wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) );
+		if ( $limit > 0 && $limit - memory_get_usage( true ) < LEAST_FREE_MEMORY ) {
 			return null;
 		}
-		$text   = clean_text( str_replace( "\n", ' ', cut_message( $text ) ) );
+		$known ??= known_request_values();
+		$text    = clean_text( cut_message( $text ) );
+		if ( null === $known || '' === $text ) {
+			return null;
+		}
 		$result = render_masked( $text, array_merge( known_spans( $text, $known ), quoted_spans( $text ), shape_spans( $text ) ) );
 		// Last check: these shapes cannot be left, and the collector refuses most of them. If one is, something above is wrong.
 		return '' === $result || found_or_fail( '~[^\s@]@|@[^\s@]|%40|://|www\.|\d{4}|\d{1,3}(?:\.\d{1,3}){3}|[\p{C}\x{2028}\x{2029}]~iu', $result ) ? null : $result;
@@ -608,26 +402,20 @@ function mask_message( string $text, ?array $known ): ?string {
 }
 
 /**
- * Adds every text and number found in a value, at any depth, including in JSON text (the editor and many forms send some).
+ * Every text and number found in the values, at any depth, including in JSON text (the editor and many forms send some).
  *
- * @param mixed               $source Value or array of values.
- * @param array<string, true> $values Receives the values as keys, each after a "v": PHP would turn the key "12" into a number.
- * @throws \UnexpectedValueException Above the limits.
+ * @param array<int, mixed> $stack Values or arrays of values.
+ * @return string[]
+ * @throws \UnexpectedValueException Above the limits, or for a value that cannot be read.
  */
-function collect_values( mixed $source, array &$values ): void {
-	static $bytes = 0;
-	if ( ! $values ) {
-		$bytes = 0;
-	}
-	$stack = array( $source );
-	$steps = 0;
+function collect_values( array $stack ): array {
+	$values = array();
+	$bytes  = 0;
+	$steps  = 0;
 	while ( $stack ) {
 		$item = array_pop( $stack );
-		if ( ++$steps > 20 * KNOWN_VALUES ) {
-			throw new \UnexpectedValueException( 'steps' ); // Also stops an array that contains itself.
-		}
-		if ( is_object( $item ) ) {
-			$item = get_object_vars( $item );
+		if ( ++$steps > 20 * KNOWN_VALUES || is_object( $item ) || ( is_string( $item ) && strlen( $item ) > KNOWN_BYTES ) ) {
+			throw new \UnexpectedValueException( 'values' ); // The number of steps also stops an array that contains itself.
 		}
 		if ( is_array( $item ) ) {
 			foreach ( $item as $child ) {
@@ -635,15 +423,9 @@ function collect_values( mixed $source, array &$values ): void {
 			}
 			continue;
 		}
-		if ( ! is_string( $item ) && ! is_int( $item ) && ! is_float( $item ) ) {
-			continue; // True, false and null say nothing.
-		}
-		$text = trim( (string) $item );
-		if ( '' === $text || isset( $values[ 'v' . $text ] ) ) {
+		$text = is_bool( $item ) ? '' : trim( (string) $item );
+		if ( '' === $text || isset( $values[ "v$text" ] ) ) {
 			continue;
-		}
-		if ( strlen( $text ) > KNOWN_BYTES ) {
-			throw new \UnexpectedValueException( 'bytes' );
 		}
 		if ( '{' === $text[0] || '[' === $text[0] ) {
 			$json = json_decode( $text, true, 512, JSON_BIGINT_AS_STRING ) ?? json_decode( stripslashes( $text ), true, 512, JSON_BIGINT_AS_STRING );
@@ -652,16 +434,17 @@ function collect_values( mixed $source, array &$values ): void {
 				continue;
 			}
 		}
-		$values[ 'v' . $text ] = true;
-		$bytes                += strlen( $text );
+		$values[ "v$text" ] = $text; // Without the "v", PHP would turn the key "12" into a number.
+		$bytes             += strlen( $text );
 		if ( $bytes > KNOWN_BYTES || count( $values ) > KNOWN_VALUES ) {
 			throw new \UnexpectedValueException( 'limits' );
 		}
 	}
+	return array_values( $values );
 }
 
 /**
- * Segments of a path and values of its parameters, not decoded: known_needles() does it.
+ * Segments of a path and values of its parameters, not decoded: known_spans() does it.
  *
  * @param string $address Address without scheme or host.
  * @return string[]
@@ -677,44 +460,6 @@ function address_values( string $address ): array {
 }
 
 /**
- * What the headers and the address say about the visitor.
- *
- * @param array<string, mixed> $server Copy of $_SERVER.
- * @return array<int, mixed>
- */
-function server_values( array $server ): array {
-	$values = array();
-	foreach ( $server as $name => $value ) {
-		if ( ! is_string( $value ) || '' === $value ) {
-			continue;
-		}
-		if ( found_or_fail( '~^(?:REDIRECT_)*(?:HTTP_(?!(?:' . HARMLESS_HEADERS . ')$)\w+|PHP_AUTH_\w+|REMOTE_(?:ADDR|USER|HOST)|SSL_CLIENT_\w+)$~D', (string) $name ) ) {
-			$values[] = $value;
-		} elseif ( found_or_fail( '~^(?:REDIRECT_)*(?:REQUEST_URI|PATH_INFO|ORIG_PATH_INFO|URL)$~D', (string) $name ) ) {
-			$values[] = address_values( $value );
-		} elseif ( found_or_fail( '~^(?:REDIRECT_)*QUERY_STRING$~D', (string) $name ) ) {
-			$values[] = address_values( '?' . $value );
-		} elseif ( found_or_fail( '~^(?:REDIRECT_)*HTTP_(?:PROXY_)?AUTHORIZATION$~D', (string) $name ) ) {
-			$parts    = explode( ' ', trim( $value ), 2 );
-			$secret   = $parts[1] ?? $parts[0];
-			$values[] = $secret;
-			if ( 0 === strcasecmp( $parts[0], 'basic' ) ) {
-				$values[] = explode( ':', (string) base64_decode( $secret ), 2 ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- name and password of basic authentication.
-			}
-		} elseif ( 'HTTP_REFERER' === $name || 'HTTP_ORIGIN' === $name ) {
-			$parts    = preg_split( '~^[a-z][a-z0-9+.-]*+://~i', $value );
-			$rest     = false === $parts ? $value : (string) end( $parts );
-			$host     = substr( $rest, 0, strcspn( $rest, '/?#' ) );
-			$values[] = address_values( substr( $rest, strlen( $host ) ) );
-			if ( 0 !== strcasecmp( $host, (string) ( $server['HTTP_HOST'] ?? '' ) ) ) {
-				$values[] = $host;
-			}
-		}
-	}
-	return $values;
-}
-
-/**
  * What the visitor sent, and who is logged in, to be compared with a message. Only read in memory, never recorded.
  * Null if there is too much of it, or if part of it cannot be read: there must be no message then.
  *
@@ -723,29 +468,39 @@ function server_values( array $server ): array {
  */
 function known_request_values( ?string $body = null ): ?array {
 	try {
-		$values = array();
 		// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- the raw values are only compared with a text, to hide them.
-		collect_values( array( $_GET, $_POST, $_COOKIE, server_values( $_SERVER ) ), $values );
+		$server  = array_filter( $_SERVER, 'is_string' );
+		$sources = array( $_GET, $_POST, $_COOKIE, array_intersect_key( $server, array_flip( VISITOR_HEADERS ) ) );
 		foreach ( $_FILES as $file ) {
-			collect_values( array( $file['name'] ?? null, $file['full_path'] ?? null ), $values );
+			$sources[] = array( $file['name'] ?? null, $file['full_path'] ?? null );
 		}
-		$type = strtolower( (string) ( $_SERVER['CONTENT_TYPE'] ?? $_SERVER['HTTP_CONTENT_TYPE'] ?? '' ) );
+		$sources[] = address_values( $server['REQUEST_URI'] ?? '' );
+		$sources[] = address_values( '?' . ( $server['QUERY_STRING'] ?? '' ) );
+		// The name of our own site is not personal.
+		$sources[] = array_diff( address_values( $server['HTTP_REFERER'] ?? '' ), array( $server['HTTP_HOST'] ?? '' ) );
+
+		$login     = explode( ' ', $server['HTTP_AUTHORIZATION'] ?? $server['REDIRECT_HTTP_AUTHORIZATION'] ?? '', 2 );
+		$sources[] = $login[1] ?? $login[0];
+		if ( 'basic' === strtolower( $login[0] ) ) {
+			$sources[] = explode( ':', (string) base64_decode( $login[1] ?? '' ), 2 ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- name and password of basic authentication.
+		}
 		// PHP only fills $_POST with forms sent by POST.
+		$type = strtolower( $server['CONTENT_TYPE'] ?? '' );
 		if ( ! $_POST || str_contains( $type, 'json' ) ) {
 			$body ??= file_get_contents( 'php://input', false, null, 0, KNOWN_BYTES + 1 );
 			if ( ! is_string( $body ) ) {
 				return null;
 			}
-			collect_values( str_contains( $type, 'form-urlencoded' ) ? address_values( '?' . $body ) : $body, $values );
+			$sources[] = str_contains( $type, 'form-urlencoded' ) ? address_values( '?' . $body ) : $body;
 		}
 		// phpcs:enable
 		$user = $GLOBALS['current_user'] ?? null; // Not wp_get_current_user(): no query after a fatal error.
 		if ( $user instanceof \WP_User ) {
 			foreach ( array( 'user_login', 'user_email', 'display_name', 'user_nicename' ) as $field ) {
-				collect_values( $user->data->$field ?? null, $values );
+				$sources[] = $user->data->$field ?? null;
 			}
 		}
-		return array_map( fn( string $key ): string => substr( $key, 1 ), array_keys( $values ) );
+		return collect_values( $sources );
 	} catch ( \Throwable $e ) {
 		return null;
 	}
