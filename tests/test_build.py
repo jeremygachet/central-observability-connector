@@ -80,6 +80,7 @@ class Build(unittest.TestCase):
         for text in (f"Stable tag: {version}\n", "Requires at least: 6.5\n", "Requires PHP: 8.1\n", f"= {version} =\n"):
             self.assertIn(text, readme)
         self.assertIn(f"## {version}", (ROOT / "CHANGELOG.md").read_text())
+        self.assertIn(f'\nVERSION = "{version}"\n', (ROOT / "collector/collector.py").read_text())
 
 
 if __name__ == "__main__":
