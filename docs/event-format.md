@@ -2,6 +2,9 @@
 
 Contract between the plugin, the collector and whatever reads the output. `schema_version` is 1.
 
+The tables below describe the events as the plugin sends them, and as the collector writes them with `--format flat`. By default the
+collector writes [OpenTelemetry log records](#opentelemetry-output) made from the same fields.
+
 One JSON object per line, UTF-8. Every event has:
 
 | Field | Type | Content |
@@ -10,7 +13,7 @@ One JSON object per line, UTF-8. Every event has:
 | `schema_version` | integer | Version of this document |
 | `@timestamp` | text | End of the request, UTC, `2026-01-31T12:34:56.789Z` |
 | `event_name` | text | `request`, `login_failed`, `site_state`, `site_change` or `admin_login` |
-| `site` | text | Value of `--site`, **added by the collector** |
+| `site` | text | Value of `--site`, **added by the collector** (`--format flat`) |
 
 To tell events apart, use **`site` and `event_id` together**. The site chooses `event_id`: alone, it would let one hacked site
 overwrite the events of another.
@@ -146,3 +149,85 @@ The answer is `application/x-ndjson` with these headers:
 | `X-Centobs-More` | `1` if another page is waiting |
 
 Events less than 5 seconds old wait for the next pull, so that a row still being written is never skipped.
+
+## OpenTelemetry output
+
+Default format of the collector (`--format otlp`): [OTLP JSON](https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding) as in the
+[file exporter](https://opentelemetry.io/docs/specs/otel/protocol/file-exporter/), one `LogsData` per line, one log record per event.
+`tests/sample-events.otlp.jsonl` holds the line made from each event of `tests/sample-events.json`. A file never holds both formats: the
+collector refuses a file that starts with the other one.
+
+| OTLP field | Content |
+|---|---|
+| Resource `service.name` | Value of `--site` |
+| Scope `name`, `version` | `central-observability-connector`, version of the collector |
+| `schemaUrl` of the scope | `https://opentelemetry.io/schemas/1.46.0` |
+| `timeUnixNano` | `@timestamp` |
+| `observedTimeUnixNano` | When the collector received the page |
+| `eventName` | `centobs.request`, `centobs.login.failed`, `centobs.site.state`, `centobs.site.change` or `centobs.admin.login` |
+| `severityNumber` | 17 (ERROR): `fatal`, or `status` from 500. 13 (WARN): `login_failed`; `administrator_added`, `file_editor_used` or outcome `failed`; `threat`, or a number above 0 in `warnings`, `mail_failures`, `http_calls_failed` or `cron_errors`. 9 (INFO): the rest |
+| Attribute `log.record.uid` | `<site>/<event_id>`: records with the same value are duplicates |
+
+`traceId`, `spanId`, `severityText` and `body` are absent. `schema_version` is not written. An empty text is left out.
+
+Names without `centobs.` are those of the OpenTelemetry [semantic conventions](https://opentelemetry.io/docs/specs/semconv/) 1.46.0. All are
+stable there, except `log.record.uid` (development) and `process.runtime.*` (release candidate).
+
+| Field | Attribute | Type | Content |
+|---|---|---|---|
+| `method` | `http.request.method` | string | `OTHER` becomes `_OTHER`; left out for `CLI` |
+| `route` | `centobs.route` | string | Always. Also `http.route` (string), without `rest:`, when it is a complete REST template: `/wp/v2/posts/{id}`, never with `{...}` or `{redacted}`. The prefix (`/wp-json`) is not in it |
+| `status` | `http.response.status_code` | int | Left out when unknown (0) |
+| `duration_ms` | `centobs.request.duration` | double | Seconds |
+| `db_queries` | `centobs.db.query_count` | int | |
+| `memory_peak_mb` | `centobs.php.memory.peak` | int | Bytes, precise to 0.1 MiB |
+| `fatal` | `centobs.request.fatal` | boolean | With it, `error.type` (string) is `fatal_class`, else `fatal_type`. Without either, or without a fatal error, `error.type` is the status from 500, as text |
+| `fatal_class` | `exception.type` | string | |
+| `fatal_message` | `exception.message` | string | |
+| `fatal_stack` | `exception.stacktrace` | string | One line per frame: `#0 plugins/a/b.php(12)` |
+| `fatal_type` | `centobs.php.error.level` | string | |
+| `fatal_file` | `code.file.path` | string | `other` and `outside` are not paths: they go to `centobs.php.error.hidden_file` (string) |
+| `fatal_line` | `code.line.number` | int | |
+| `threat` | `centobs.threat.category` | string | |
+| `ip_reputation` | `centobs.client.reputation` | string | |
+| `warnings` | `centobs.php.warning.count` | int | |
+| `warning_type` | `centobs.php.warning.level` | string | |
+| `warning_file` | `centobs.php.warning.file` | string | |
+| `warning_line` | `centobs.php.warning.line` | int | |
+| `warning_message` | `centobs.php.warning.message` | string | |
+| `http_calls` | `centobs.outgoing.count` | int | |
+| `http_calls_failed` | `centobs.outgoing.failed_count` | int | |
+| `http_calls_ms` | `centobs.outgoing.duration` | double | Seconds |
+| `http_call_host` | `centobs.outgoing.worst.host` | string | |
+| `http_call_ms` | `centobs.outgoing.worst.duration` | double | Seconds |
+| `http_call_error` | `centobs.outgoing.worst.error` | string | |
+| `mail_failures` | `centobs.mail.failure_count` | int | |
+| `mail_message` | `centobs.mail.failure_message` | string | |
+| `cron_hook` | `centobs.cron.hook` | string | |
+| `cron_errors` | `centobs.cron.error_count` | int | |
+| `db_ms` | `centobs.db.duration` | double | Seconds |
+| `attempts` | `centobs.login.attempts` | int | |
+| `php_version` | `process.runtime.version` | string | With `process.runtime.name` (string), always `php` |
+| `wp_version` | `centobs.wordpress.version` | string | |
+| `theme` | `centobs.theme.name` | string | |
+| `theme_version` | `centobs.theme.version` | string | |
+| `plugins_active` | `centobs.plugins.active_count` | int | |
+| `plugins_installed` | `centobs.plugins.installed_count` | int | |
+| `updates_core` | `centobs.updates.core_count` | int | |
+| `updates_plugins` | `centobs.updates.plugins_count` | int | |
+| `updates_themes` | `centobs.updates.themes_count` | int | |
+| `failed_logins` | `centobs.site.failed_login_count` | int | |
+| `period_s` | `centobs.site.period` | int | Seconds |
+| `cron_late` | `centobs.cron.late_count` | int | |
+| `page_cache` | `centobs.page_cache.name` | string | |
+| `buffer_rows` | `centobs.buffer.row_count` | int | |
+| `buffer_dropped` | `centobs.buffer.dropped_count` | int | |
+| `ip_list_age_h` | `centobs.ip_list.age` | int | Seconds |
+| `administrators` | `centobs.site.administrator_count` | int | |
+| `plugin_version` | `centobs.plugin.version` | string | |
+| `change` | `centobs.change.type` | string | |
+| `component` | `centobs.change.component` | string | |
+| `outcome` | `centobs.change.outcome` | string | |
+
+Fields are checked one by one, not against each other: a broken or hacked site can send `fatal_message` with `fatal` false. It is then
+written as `exception.message`, and only a status from 500 gives an `error.type`.

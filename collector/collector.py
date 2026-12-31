@@ -2,16 +2,18 @@
 """Pulls the events recorded by the WordPress plugin "Central Observability Connector".
 
 The site never connects to your monitoring system: this script asks the site, over HTTPS.
-Each event becomes one line of JSON, in a file (--output) or on standard output.
+Each event becomes one line of JSON, in a file (--output) or on standard output: an OpenTelemetry log record (OTLP JSON), or with
+--format flat a simple object with the fields of the plugin. Both are described in docs/event-format.md.
 
   collector.py --new-token FILE             creates the token and prints its fingerprint
-  collector.py --url https://example.com --site example.com --token FILE --state FILE --output FILE
+  collector.py --url https://example.com --site example.com --token FILE --state FILE --output example.jsonl
 
 The token travels in the X-Centobs-Token header (with --bearer: in "Authorization"). The site is treated as a stranger that may
 be broken or hacked: size, duration, number of lines, dates and fields are all limited.
 
 After a crash: events are written first, the cursor second. With --output, the end of the file is read again at startup, so that
-nothing is lost or repeated. On standard output an event can be repeated: "site" and "event_id" together identify it.
+nothing is lost or repeated. On standard output an event can be repeated: "log.record.uid" identifies it (flat: "site" and
+"event_id" together).
 """
 import argparse
 import contextlib
@@ -52,6 +54,8 @@ MAX_FOREIGN_LINES = 1000
 MAX_OUTPUT_BYTES = 50_000_000
 MAX_DELAY = 900
 START_OF_EVENT = b'{"event_id":'
+START_OF_LINE = {"otlp": b'{"resourceLogs":', "flat": START_OF_EVENT}
+SCHEMA_URL = "https://opentelemetry.io/schemas/1.46.0"
 NOT_FOUND = "the site answered 404: token not recognised, plugin missing, or a site that does not know it is in HTTPS (see the README)"
 NOT_THE_PLUGIN = "the answer is not from the plugin (waiting page, cache, or text written too early by another plugin?)"
 
@@ -144,6 +148,39 @@ OPTIONAL = {
     "site_state": {"ip_list_age_h": integer(10**6), "administrators": integer(10**9), "plugin_version": VERSION_TEXT},
     "site_change": {"component": pattern(r"(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}"), "outcome": pattern(r"ok|failed")},
     "admin_login": {"ip_reputation": REPUTATION},
+}
+
+# OTLP: {field: (attribute, type, factor)}. The type comes from here, not from the value: a duration received as 12 is still a double.
+# to_otlp() makes "http_route", "error", "hidden_file" and "runtime". The reasons are in docs/event-format.md.
+TEXT, INT, DOUBLE, BOOL = "stringValue", "intValue", "doubleValue", "boolValue"
+ATTRIBUTES = {
+    "method": ("http.request.method", TEXT, 1), "route": ("centobs.route", TEXT, 1), "http_route": ("http.route", TEXT, 1),
+    "status": ("http.response.status_code", INT, 1), "duration_ms": ("centobs.request.duration", DOUBLE, 0.001),
+    "db_queries": ("centobs.db.query_count", INT, 1), "memory_peak_mb": ("centobs.php.memory.peak", INT, 2**20),
+    "fatal": ("centobs.request.fatal", BOOL, 1), "error": ("error.type", TEXT, 1), "fatal_class": ("exception.type", TEXT, 1),
+    "fatal_message": ("exception.message", TEXT, 1), "fatal_stack": ("exception.stacktrace", TEXT, 1),
+    "fatal_type": ("centobs.php.error.level", TEXT, 1), "fatal_file": ("code.file.path", TEXT, 1),
+    "hidden_file": ("centobs.php.error.hidden_file", TEXT, 1), "fatal_line": ("code.line.number", INT, 1),
+    "threat": ("centobs.threat.category", TEXT, 1), "ip_reputation": ("centobs.client.reputation", TEXT, 1),
+    "warnings": ("centobs.php.warning.count", INT, 1), "warning_type": ("centobs.php.warning.level", TEXT, 1),
+    "warning_file": ("centobs.php.warning.file", TEXT, 1), "warning_line": ("centobs.php.warning.line", INT, 1),
+    "warning_message": ("centobs.php.warning.message", TEXT, 1), "http_calls": ("centobs.outgoing.count", INT, 1),
+    "http_calls_failed": ("centobs.outgoing.failed_count", INT, 1), "http_calls_ms": ("centobs.outgoing.duration", DOUBLE, 0.001),
+    "http_call_host": ("centobs.outgoing.worst.host", TEXT, 1), "http_call_ms": ("centobs.outgoing.worst.duration", DOUBLE, 0.001),
+    "http_call_error": ("centobs.outgoing.worst.error", TEXT, 1), "mail_failures": ("centobs.mail.failure_count", INT, 1),
+    "mail_message": ("centobs.mail.failure_message", TEXT, 1), "cron_hook": ("centobs.cron.hook", TEXT, 1),
+    "cron_errors": ("centobs.cron.error_count", INT, 1), "db_ms": ("centobs.db.duration", DOUBLE, 0.001),
+    "attempts": ("centobs.login.attempts", INT, 1), "runtime": ("process.runtime.name", TEXT, 1), "php_version": ("process.runtime.version", TEXT, 1),
+    "wp_version": ("centobs.wordpress.version", TEXT, 1), "theme": ("centobs.theme.name", TEXT, 1),
+    "theme_version": ("centobs.theme.version", TEXT, 1), "plugins_active": ("centobs.plugins.active_count", INT, 1),
+    "plugins_installed": ("centobs.plugins.installed_count", INT, 1), "updates_core": ("centobs.updates.core_count", INT, 1),
+    "updates_plugins": ("centobs.updates.plugins_count", INT, 1), "updates_themes": ("centobs.updates.themes_count", INT, 1),
+    "failed_logins": ("centobs.site.failed_login_count", INT, 1), "period_s": ("centobs.site.period", INT, 1),
+    "cron_late": ("centobs.cron.late_count", INT, 1), "page_cache": ("centobs.page_cache.name", TEXT, 1),
+    "buffer_rows": ("centobs.buffer.row_count", INT, 1), "buffer_dropped": ("centobs.buffer.dropped_count", INT, 1),
+    "ip_list_age_h": ("centobs.ip_list.age", INT, 3600), "administrators": ("centobs.site.administrator_count", INT, 1),
+    "plugin_version": ("centobs.plugin.version", TEXT, 1), "change": ("centobs.change.type", TEXT, 1),
+    "component": ("centobs.change.component", TEXT, 1), "outcome": ("centobs.change.outcome", TEXT, 1),
 }
 
 
@@ -351,12 +388,81 @@ def read_state(path):
     return new
 
 
-def recover_output(output, state, site):
+def severity(e):
+    """OpenTelemetry number: 17 is ERROR, 13 WARN, 9 INFO. A PHP fatal error ends one request, not the site: never FATAL."""
+    if e.get("fatal") or e.get("status", 0) >= 500:
+        return 17
+    if e["event_name"] == "login_failed" or e.get("change") in ("administrator_added", "file_editor_used") or e.get("outcome") == "failed":
+        return 13
+    return 13 if any(e.get(name) for name in ("threat", "warnings", "mail_failures", "http_calls_failed", "cron_errors")) else 9
+
+
+def milliseconds(date):
+    return round(datetime.datetime.fromisoformat(date).timestamp() * 1000)
+
+
+def to_otlp(e, site, observed):
+    """Returns the event as OTLP LogsData. Each field was checked, but not that they agree with each other: a site can send any mixture."""
+    route, file, status = e.get("route", ""), e.get("fatal_file"), e.get("status", 0)
+    hidden = file in ("other", "outside")
+    values = {  # An empty text is left out.
+        **e,
+        "method": {"CLI": "", "OTHER": "_OTHER"}.get(e.get("method"), e.get("method", "")),
+        "http_route": route[5:] if route.startswith("rest:/") and "{...}" not in route and "{redacted}" not in route else "",
+        "status": status or "",
+        "error": (e.get("fatal") and (e.get("fatal_class") or e.get("fatal_type"))) or (str(status) if status >= 500 else ""),
+        "fatal_stack": "\n".join(f"#{n} {frame}" for n, frame in enumerate(e.get("fatal_stack", ()))),
+        "fatal_file": "" if hidden else file,
+        "hidden_file": file if hidden else "",
+        "runtime": "php" if e.get("php_version") else "",
+    }
+    attributes = [{"key": "log.record.uid", "value": {TEXT: f"{site}/{e['event_id']}"}}]
+    for name, (attribute, kind, factor) in ATTRIBUTES.items():
+        v = values.get(name)
+        if v is None or v == "":
+            continue
+        if kind == INT:
+            v = str(round(v * factor))  # 64-bit integers are texts in OTLP JSON.
+        elif kind == DOUBLE:
+            v = round(v * factor, 4)
+        attributes.append({"key": attribute, "value": {kind: v}})
+    record = {"timeUnixNano": str(milliseconds(e["@timestamp"]) * 10**6), "observedTimeUnixNano": str(observed), "severityNumber": severity(e),
+              "eventName": "centobs." + e["event_name"].replace("_", "."), "attributes": attributes}
+    return {"resourceLogs": [{
+        "resource": {"attributes": [{"key": "service.name", "value": {TEXT: site}}]},
+        "scopeLogs": [{"scope": {"name": NAME, "version": VERSION}, "logRecords": [record], "schemaUrl": SCHEMA_URL}],
+    }]}
+
+
+def to_line(e, site, form, observed):
+    line = to_otlp(e, site, observed) if form == "otlp" else {**e, "site": site}
+    return json.dumps(line, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
+
+
+def read_back(line):
+    """Returns (site, position) of a line of the output, in either format."""
+    e = json.loads(line)
+    if "resourceLogs" in e:
+        record = e["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
+        site, event_id = record["attributes"][0]["value"][TEXT].split("/")
+        checkpoint = int(record["timeUnixNano"]) // 10**6
+    else:
+        site, event_id, checkpoint = e["site"], e["event_id"], milliseconds(e["@timestamp"])
+    if not COMMON["event_id"](event_id):
+        raise ValueError
+    stream, n = event_id.split("-")
+    return site, {"stream": stream, "cursor": int(n), "checkpoint": checkpoint}
+
+
+def recover_output(output, state, site, form):
     """After a stop between output and state: moves the cursor forward according to the end of the file."""
     if not output.exists():
         state["output_size"] = 0
         return
     with output.open("r+b") as f:
+        other = "flat" if form == "otlp" else "otlp"
+        if f.read(20).startswith(START_OF_LINE[other]):
+            raise Failure(f"{output}: this file holds the other format: add --format {other}, or choose a new file")
         end = f.seek(0, os.SEEK_END)
         position = state["output_size"] if state["output_size"] <= end else 0
         f.seek(position)
@@ -366,30 +472,28 @@ def recover_output(output, state, site):
                 break
             position += len(line)
             try:
-                e = json.loads(line)
-                if e["site"] != site:
-                    continue  # Left by a collector of another site: its numbers mean nothing here.
-                stream, n = e["event_id"].split("-")
-                moment = datetime.datetime.fromisoformat(e["@timestamp"])
-                state.update(stream=stream, cursor=int(n), checkpoint=round(moment.timestamp() * 1000))
-            except (ValueError, KeyError, TypeError, RecursionError):
-                pass
+                found, last = read_back(line)
+            except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
+                continue
+            if found == site:  # Not left by a collector of another site: its numbers mean nothing here.
+                state.update(last)
     state["output_size"] = position
 
 
-def write_events(output, events, state):
-    text = "".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in events)
+def write_events(a, events, state):
+    observed = time.time_ns()
+    lines = (to_line(e, a.site, a.format, observed) for e in events)  # One at a time: OTLP is several times larger than the page.
+    output = a.output
     if output is None:
-        sys.stdout.write(text)
+        sys.stdout.writelines(lines)
         sys.stdout.flush()
         return
-    data = text.encode()
     if state["output_size"] > MAX_OUTPUT_BYTES:
         # The cursor is up to date at this point, so the file can change. Only one old file is kept.
         output.replace(output.with_name(output.name + ".1"))
         state["output_size"] = 0
     with open(output, "ab", opener=private) as f:
-        f.write(data)
+        f.writelines(line.encode() for line in lines)
         f.flush()
         os.fsync(f.fileno())
         state["output_size"] = f.tell()
@@ -410,7 +514,7 @@ def pull(a, token, state):
             streams.add(position["stream"])
             if len(streams) > MAX_STREAMS_PER_PASS:
                 raise Failure("the site keeps changing its numbering")
-            write_events(a.output, [{**e, "site": a.site} for e in good], state)
+            write_events(a, good, state)
             state.update(position, last_success=int(time.time()))
             write_state(a.state, state)
             total, discarded, foreign = total + len(good), discarded + bad, foreign + others
@@ -481,10 +585,12 @@ def parse_arguments(arguments):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--new-token", type=pathlib.Path, metavar="FILE")
     p.add_argument("--url", help="address of the site, in https")
-    p.add_argument("--site", help="name added to each event")
+    p.add_argument("--site", help="name added to each event (OpenTelemetry: service.name)")
     p.add_argument("--token", type=pathlib.Path, help="file that contains the token")
     p.add_argument("--state", type=pathlib.Path, help="file for the cursor")
     p.add_argument("--output", type=pathlib.Path, help="file of JSON lines (default: standard output)")
+    p.add_argument("--format", choices=("otlp", "flat"), default="otlp",
+                   help="otlp: OpenTelemetry log records (default); flat: one simple object per event, as in version 0.1.0")
     p.add_argument("--interval", type=int, default=60, help="seconds between two pulls (60)")
     p.add_argument("--limit", type=int, default=1000, help="events per page (1000, 5000 at most)")
     p.add_argument("--bearer", action="store_true",
@@ -545,7 +651,7 @@ def collect(a):
     with only_user(a.state, "state"), only_user(a.output, "output") if a.output else contextlib.nullcontext():
         state = read_state(a.state)
         if a.output:
-            recover_output(a.output, state, a.site)
+            recover_output(a.output, state, a.site, a.format)
         failures = 0
         while True:
             try:
