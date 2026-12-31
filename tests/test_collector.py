@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import resource
 import stat
 import subprocess
@@ -17,7 +18,8 @@ import time
 import unittest
 from unittest import mock
 
-SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "collector" / "collector.py"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "collector" / "collector.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import collector
 
@@ -561,6 +563,44 @@ class Continuous(Base):
                 self.assertEqual(r.returncode, 1)
                 self.assertIn(f"another collector already uses this {expected}", r.stderr)
         self.assertEqual(len(self.site.received), received)
+
+
+def samples():
+    return json.loads((ROOT / "tests" / "sample-events.json").read_text())
+
+
+def documented():
+    """{event name, or "" for the common fields: fields in the first column of the tables of docs/event-format.md}."""
+    text = (ROOT / "docs" / "event-format.md").read_text().split("\n## Changes")[0]
+    found = {}
+    for part in text.split("\n## "):
+        title = re.match(r"`(\w+)`", part)
+        cells = [line.split("|")[1] for line in part.splitlines() if line.startswith("| ")]
+        found[title[1] if title else ""] = {name for cell in cells for name in re.findall(r"`([^`]+)`", cell)}
+    return found
+
+
+class Contract(unittest.TestCase):
+    """tests/sample-events.json and docs/event-format.md describe the same events."""
+
+    def test_complete_and_minimal_sample_of_each_event(self):
+        fields, common = documented(), {"event_id", "schema_version", "@timestamp", "event_name"}
+        self.assertEqual(fields.pop(""), common | {"site"})
+        self.assertEqual(set(fields), {"request", "login_failed", "site_state", "site_change", "admin_login"})
+        for name, expected in fields.items():
+            with self.subTest(name):
+                pair = [set(e) for e in samples() if e["event_name"] == name]
+                self.assertEqual(len(pair), 2)
+                minimal, complete = sorted(pair, key=len)
+                self.assertEqual(complete, common | expected)
+                self.assertLess(minimal, complete)
+
+    def test_samples_can_be_served_as_one_page(self):
+        events = samples()
+        self.assertEqual([e["event_id"] for e in events], [f"{STREAM}-{n}" for n in range(1, len(events) + 1)])
+        for e in events:
+            self.assertEqual(next(iter(e)), "event_id")
+            self.assertLessEqual(len(ndjson(e)), 4096)
 
 
 class Delay(unittest.TestCase):
