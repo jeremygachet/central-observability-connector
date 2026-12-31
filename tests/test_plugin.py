@@ -679,6 +679,18 @@ class OutgoingCalls(unittest.TestCase):
         self.assertEqual(self.summary("dns", data=body, headers={"Content-Type": "application/json"}), (1, 1, "{request}", "dns"))
         self.assertEqual(self.summary("dns", data=body[:60000], headers={"Content-Type": "application/json"}), (1, 1, "nowhere.invalid", "dns"))
 
+    def test_after_a_memory_error(self):
+        # Comparing takes several times the size of what was sent: a second error would skip the shutdown functions of other plugins.
+        before = last_id()
+        body = visit("/?test_call=closed&test_memory=global&test_reader=1", {"x": "y" * 250000})[2]
+        self.assertTrue("last=1:Allowed memory size" in body, "the next function did not run")
+        found = events(before)
+        self.assertEqual([(e.get("fatal"), e.get("http_call_host")) for e in found], [(True, "{request}")])
+
+    def test_large_form_removed_by_a_plugin(self):
+        # Only a mark is kept of a form this large: any host counts as sent.
+        self.assertEqual(self.summary("dns", "&test_changed=1", {"x": "y" * 300000}), (1, 1, "{request}", "dns"))
+
     def test_odd_answers(self):
         # Another plugin can fire these hooks with anything: the call is counted, and nothing breaks.
         for answer in ("new \\stdClass()", "null", "'x'", "array( 'response' => new \\stdClass() )", "array( 'response' => array( 'code' => array() ) )"):

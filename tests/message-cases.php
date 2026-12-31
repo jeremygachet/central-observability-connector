@@ -404,6 +404,19 @@ namespace CentralObservabilityConnector {
 		original_request( true );
 		check( 'Client Dupont unknown' === mask_message( 'Client Dupont unknown' ), 'nothing was sent' );
 
+		// WordPress replaces every value by one with slashes: the copy of a large form would then stay in memory for nothing.
+		foreach ( array( 'one value' => array( str_repeat( "'", 4000000 ) ), 'many values' => range( 1, 100000 ) ) as $name => $large ) {
+			request( post: array( 'a' => $large ) );
+			unset( $large );
+			original_request( true );
+			check( null === known_request_values( '' ), "$name: no message" );
+			$held = memory_get_usage();
+			request();
+			check( $held - memory_get_usage() > 1000000, "$name: not kept" );
+			check( null === mask_message( 'Client Dupont unknown' ), "$name: still no message once removed" );
+		}
+		original_request( true );
+
 		// Everything together, as the plugin calls it.
 		request( get: array( 'a' => 'Dupont' ) );
 		check( 'Client {request} unknown' === mask_message( uncaught( new \RuntimeException( 'Client Dupont unknown' ) ) ), 'the values of the request are read by default' );

@@ -231,6 +231,9 @@ add_action( 'init', function () {
 	if ( isset( $_GET['test_memory'] ) ) {
 		ini_set( 'memory_limit', '64M' );
 		$x = array();
+		if ( 'global' === $_GET['test_memory'] ) {
+			$x = &$GLOBALS['test_held']; // Unlike a local variable, still held at the end.
+		}
 		while ( true ) {
 			$x[] = str_repeat( 'x', 100000 );
 		}
