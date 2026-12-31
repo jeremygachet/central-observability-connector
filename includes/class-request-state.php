@@ -110,20 +110,6 @@ final class Request_State {
 	public static ?array $first_warning = null;
 
 	/**
-	 * Error handler that was there before ours.
-	 *
-	 * @var callable|null
-	 */
-	public static $previous_handler = null;
-
-	/**
-	 * That handler is running, called by ours.
-	 *
-	 * @var bool
-	 */
-	public static bool $in_previous_handler = false;
-
-	/**
 	 * Changes made to the site.
 	 *
 	 * @var array<int, array<string, string>>
