@@ -70,6 +70,56 @@ function test_calls( $kinds ) {
 add_filter( 'pre_http_request', fn( $previous, $args, $url ) => str_contains( $url, 'answered.example' ) ? new WP_Error( 'test', 'secret-message' ) : $previous, 10, 3 );
 // The tests give this name an address of the container itself, which WordPress refuses otherwise.
 add_filter( 'http_request_host_is_external', fn( $external, $host ) => $external || 'jane-doe.example' === $host, 10, 2 );
+/** Errors that do not stop PHP, then what this page saw of them. Handlers: see the Warnings class in test_plugin.py. */
+function test_errors( $kinds ) {
+	$caught = array();
+	foreach ( explode( ',', $kinds ) as $kind ) {
+		try {
+			switch ( $kind ) {
+				case 'key':
+					$none = array();
+					$none['jane-doe'];
+					break;
+				case 'user':
+					trigger_error( 'Stock of jane.doe@example.com is low', E_USER_WARNING );
+					break;
+				case 'silenced':
+					@trigger_error( 'secret-message', E_USER_WARNING );
+					@file_get_contents( '/secret-message' );
+					break;
+				case 'notice':
+					trigger_error( 'secret-message', E_USER_NOTICE );
+					break;
+				case 'deprecated':
+					trigger_error( 'secret-message', E_USER_DEPRECATED );
+					break;
+				case 'storm':
+					ini_set( 'log_errors', '0' );
+					for ( $i = 0; $i < 10000; $i++ ) {
+						trigger_error( "secret-message $i", E_USER_WARNING );
+					}
+					break;
+				case 'temporary': // A handler that hides everything for a moment.
+					set_error_handler( fn() => true );
+					trigger_error( 'secret-message', E_USER_WARNING );
+					restore_error_handler();
+					break;
+				case 'above': // A handler that calls the one before it, and stays.
+					$before = set_error_handler( function ( ...$error ) use ( &$before ) {
+						return $before ? $before( ...$error ) : false;
+					} );
+					break;
+			}
+		} catch ( Throwable $e ) {
+			$caught[] = array( get_class( $e ), $e->getMessage(), $e->getLine() );
+		}
+	}
+	$handler = set_error_handler( null );
+	$last    = error_get_last();
+	echo 'report=' . wp_json_encode( array( $caught, $GLOBALS['test_handled'] ?? null, $last ? array( $last['type'], $last['message'], $last['line'] ) : null ) )
+		. ' handler=' . ( is_string( $handler ) ? $handler : gettype( $handler ) );
+	exit;
+}
 function test_deep( $secret, $more ) {
 	if ( ! $more ) {
 		throw new DomainException( 'secret-message' );
@@ -149,6 +199,9 @@ add_action( 'init', function () {
 	}
 	if ( isset( $_GET['test_call'] ) ) {
 		test_calls( $_GET['test_call'] );
+	}
+	if ( isset( $_GET['test_errors'] ) ) {
+		test_errors( $_GET['test_errors'] );
 	}
 	if ( isset( $_GET['test_mail'] ) ) {
 		for ( $i = 0; $i < (int) $_GET['test_mail']; $i++ ) {

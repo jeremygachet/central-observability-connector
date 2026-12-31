@@ -24,7 +24,8 @@ DAY = 86400
 BASE_FIELDS = {"schema_version", "@timestamp", "event_name", "method", "route", "status", "duration_ms", "db_queries", "memory_peak_mb", "fatal"}
 OTHER_FIELDS = {"fatal_type", "fatal_class", "fatal_file", "fatal_line", "threat", "ip_reputation", "attempts",
                 "fatal_stack", "cron_hook", "cron_errors", "mail_failures",
-                "http_calls", "http_calls_failed", "http_calls_ms", "http_call_host", "http_call_ms", "http_call_error"}
+                "http_calls", "http_calls_failed", "http_calls_ms", "http_call_host", "http_call_ms", "http_call_error",
+                "warnings", "warning_type", "warning_file", "warning_line"}
 OUR_OPTIONS = "SELECT option_name, option_value FROM wp_options WHERE option_name LIKE '%centobs%'"
 visit = Browser()
 
@@ -389,6 +390,122 @@ class Background(unittest.TestCase):
         self.assertEqual((e["mail_failures"], e["fatal"]), (2, False))
         for text in ("jane", "example.com", "secret"):
             self.assertNotIn(text, json.dumps(e))
+
+
+class Warnings(unittest.TestCase):
+    """PHP warnings. The handler surrounds the whole site: with it or without it, a page must see the same thing."""
+    OURS = "CentralObservabilityConnector\\handle_php_error"
+    HANDLER = """<?php
+// Loaded before every plugin, as an error logger can be.
+function test_previous( ...$error ) {
+	$GLOBALS['test_handled'][] = array( ...$error, error_reporting() );
+	$mode = $_GET['test_previous_handler'];
+	if ( 'throw' === $mode ) {
+		throw new ErrorException( $error[1], 0, ...array_slice( $error, 0, 1 ), ...array_slice( $error, 2 ) );
+	}
+	if ( 'twice' === $mode && isset( $GLOBALS['test_old'] ) && 'test_previous' !== $GLOBALS['test_old'] ) {
+		return $GLOBALS['test_old']( ...$error );
+	}
+	if ( 'warns' === $mode ) {
+		trigger_error( 'from the handler', E_USER_WARNING );
+	}
+	return array( 'true' => true, 'null' => null )[ $mode ] ?? false;
+}
+class Test_Private_Handler {
+	public function __construct() {
+		set_error_handler( array( $this, 'handle' ) );
+	}
+	private function handle() {
+		return true;
+	}
+}
+if ( isset( $_GET['test_previous_handler'] ) ) {
+	'private' === $_GET['test_previous_handler'] ? new Test_Private_Handler() : set_error_handler( 'test_previous' );
+	if ( 'twice' === $_GET['test_previous_handler'] ) {
+		add_action( 'plugins_loaded', fn() => $GLOBALS['test_old'] = set_error_handler( 'test_previous' ) );
+	}
+}
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        shell("mkdir -p wp-content/mu-plugins && cat > wp-content/mu-plugins/test-handler.php", stdin=cls.HANDLER)
+
+    @classmethod
+    def tearDownClass(cls):
+        shell("rm -r wp-content/mu-plugins")
+
+    def setUp(self):
+        wp("option", "update", "centobs_php_warnings", "1")
+
+    def tearDown(self):
+        wp("option", "delete", "centobs_php_warnings", check=False)
+
+    def report(self, kinds, previous=None):
+        """What the page saw, then the event."""
+        before = last_id()
+        more = "" if previous is None else f"&test_previous_handler={previous}"
+        body = visit(f"/?test_errors={kinds}{more}")[2]
+        found = events(before)
+        self.assertEqual(len(found), 1, body)
+        self.assertIn("report=", body)
+        report, handler = body[body.index("report="):].split(" handler=")
+        return report, handler, found[0]
+
+    def test_off_by_default(self):
+        wp("option", "delete", "centobs_php_warnings")
+        _, handler, e = self.report("key,user")
+        self.assertEqual((handler, set(e)), ("NULL", BASE_FIELDS))
+
+    def test_fields(self):
+        _, handler, e = self.report("notice,deprecated,silenced,key,user,key")
+        self.assertEqual(handler, self.OURS)
+        line = next(n for n, text in enumerate((HERE / "neighbour-plugin/neighbour-plugin.php").read_text().splitlines(), 1) if "$none['jane-doe'];" in text)
+        self.assertEqual({name: value for name, value in e.items() if name.startswith("warning")},
+                         {"warnings": 3, "warning_type": "E_WARNING", "warning_file": "plugins/neighbour-plugin/neighbour-plugin.php", "warning_line": line})
+        self.assertFalse(e["fatal"])
+        self.assertEqual(self.report("user,key")[2]["warning_type"], "E_USER_WARNING")
+        for kinds in ("silenced", "notice,deprecated"):
+            self.assertEqual(set(self.report(kinds)[2]), BASE_FIELDS)
+
+    def test_storm(self):
+        e = self.report("storm")[2]
+        self.assertEqual(e["warnings"], 10000)
+        self.assertNotIn("secret", json.dumps(e))
+
+    def test_the_page_sees_no_difference(self):
+        kinds = "key,user,silenced,notice,deprecated,temporary,above,user"
+        for previous, counted in {None: 3, "false": 3, "true": 3, "null": 3, "throw": 3, "warns": 3, "twice": 3, "private": None}.items():
+            with self.subTest(previous):
+                wp("option", "update", "centobs_php_warnings", "1")
+                seen, _, e = self.report(kinds, previous)
+                wp("option", "update", "centobs_php_warnings", "0")
+                self.assertEqual(seen, self.report(kinds, previous)[0])
+                self.assertEqual(e.get("warnings"), counted)
+                self.assertTrue(previous in (None, "private") or "Stock of" in seen, seen)
+
+    def test_error_still_visible_to_other_plugins(self):
+        FatalErrors("test_other_plugins_still_see_the_error").debug()
+
+    def test_with_a_fatal_error(self):
+        e = recorded("/?test_exception=1&test_previous_handler=false")[1]
+        self.assertEqual((e["fatal"], e["fatal_class"]), (True, "DomainException"))
+        self.assertNotIn("warnings", e)
+
+    def test_odd_calls(self):
+        # Another handler can call ours with anything. A long text is not kept in memory, and nothing is ever thrown.
+        out = php("""
+            $long = array( 2, str_repeat( 'x', 70000 ), '/x.php', -5, array() );
+            foreach ( array( array(), array( 2 ), array( '2', 'x' ), array( 2, array(), null, 'x' ), $long ) as $error ) {
+                Request_State::$first_warning = null;
+                echo wp_json_encode( array( handle_php_error( ...$error ), Request_State::$first_warning, warnings()['warning_line'] ?? null ) ), "\n";
+            }""")
+        for line in out.splitlines():
+            self.assertLess(len(line), 200)
+            self.assertIs(json.loads(line)[0], False)
+
+    def test_not_with_wp_cli(self):
+        self.assertEqual(php("$h = set_error_handler( null ); echo is_string( $h ) ? $h : gettype( $h );"), "NULL")
 
 
 class OutgoingCalls(unittest.TestCase):
