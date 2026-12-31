@@ -432,20 +432,10 @@ class Warnings(unittest.TestCase):
 // Loaded before every plugin, as an error logger can be.
 function test_previous( ...$error ) {
 	$GLOBALS['test_handled'][] = array( ...$error, error_reporting() );
-	$mode = $_GET['test_previous_handler'];
-	if ( 'throw' === $mode ) {
-		throw new ErrorException( $error[1], 0, ...array_slice( $error, 0, 1 ), ...array_slice( $error, 2 ) );
+	if ( 'throw' === $_GET['test_previous_handler'] ) {
+		throw new ErrorException( $error[1], 0, $error[0], ...array_slice( $error, 2 ) );
 	}
-	if ( 'twice' === $mode && isset( $GLOBALS['test_old'] ) && 'test_previous' !== $GLOBALS['test_old'] ) {
-		return $GLOBALS['test_old']( ...$error );
-	}
-	if ( 'exit' === $mode && ! did_action( 'shutdown' ) ) {
-		exit;
-	}
-	if ( 'warns' === $mode ) {
-		trigger_error( 'from the handler', E_USER_WARNING );
-	}
-	return array( 'true' => true, 'null' => null )[ $mode ] ?? false;
+	return array( 'true' => true, 'null' => null )[ $_GET['test_previous_handler'] ] ?? false;
 }
 class Test_Private_Handler {
 	public function __construct() {
@@ -456,15 +446,19 @@ class Test_Private_Handler {
 	}
 }
 if ( isset( $_GET['test_previous_handler'] ) ) {
-	if ( 'exit' === $_GET['test_previous_handler'] ) {
-		add_action( 'shutdown', function () {
-			trigger_error( 'after the exit', E_USER_WARNING );
-			echo 'report=' . json_encode( $GLOBALS['test_handled'] ) . ' handler=';
-		} );
-	}
-	'private' === $_GET['test_previous_handler'] ? new Test_Private_Handler() : set_error_handler( 'test_previous' );
-	if ( 'twice' === $_GET['test_previous_handler'] ) {
-		add_action( 'plugins_loaded', fn() => $GLOBALS['test_old'] = set_error_handler( 'test_previous' ) );
+	switch ( $_GET['test_previous_handler'] ) {
+		case 'private':
+			new Test_Private_Handler();
+			break;
+		case 'some': // PHP tells nobody that this one is only for warnings.
+			set_error_handler( 'test_previous', E_WARNING );
+			break;
+		case 'removed': // Puts back what was there before, once every plugin is loaded.
+			set_error_handler( 'test_previous' );
+			add_action( 'plugins_loaded', 'restore_error_handler', 10, 0 );
+			break;
+		default:
+			set_error_handler( 'test_previous' );
 	}
 }
 """
@@ -517,19 +511,17 @@ if ( isset( $_GET['test_previous_handler'] ) ) {
 
     def test_the_page_sees_no_difference(self):
         kinds = "missing,user,silenced,notice,deprecated,temporary,above,user"
-        for previous, counted in {None: 3, "false": 3, "true": 3, "null": 3, "throw": 3, "warns": 3, "exit": 2, "private": None}.items():
+        for previous in (None, "false", "true", "null", "throw", "some", "removed", "private"):
             with self.subTest(previous):
                 wp("option", "update", "centobs_php_warnings", "1")
                 seen, _, e = self.report(kinds, previous)
+                handler = self.report("user", previous)[1]
                 wp("option", "update", "centobs_php_warnings", "0")
                 self.assertEqual(seen, self.report(kinds, previous)[0])
-                self.assertEqual(e.get("warnings"), counted)
-                self.assertTrue(previous in (None, "private", "exit") or "Stock of" in seen, seen)
-
-    def test_previous_handler_installed_again(self):
-        # Above ours, it then calls ours, which calls it: it sees each error twice, but this ends.
-        seen, _, e = self.report("missing,user", "twice")
-        self.assertEqual((seen.count("Undefined array key"), e["warnings"]), (2, 2))
+                # Another handler was there first: ours is not installed at all.
+                self.assertEqual(e.get("warnings"), 3 if previous is None else None)
+                self.assertTrue(previous in (None, "removed", "private") or "Stock of" in seen, seen)
+                self.assertEqual(handler, {None: self.OURS, "removed": "NULL", "private": "array"}.get(previous, "test_previous"))
 
     def test_error_still_visible_to_other_plugins(self):
         FatalErrors("test_other_plugins_still_see_the_error").debug()
