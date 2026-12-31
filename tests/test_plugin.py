@@ -302,6 +302,11 @@ class Threats(unittest.TestCase):
         self.assertLess(seconds, 5)
 
 
+# A host that does not grant the DROP privilege, which TRUNCATE needs too.
+NO_DROP = """<?php
+add_filter( 'query', fn( $q ) => preg_match( '/^(DROP|TRUNCATE) TABLE/', $q ) ? 'DROP TABLE forbidden' : $q );"""
+
+
 def set_ip_list(ipsum=None, filler=12000):
     """Puts a local list in place and updates; returns the result."""
     scores = (("45.10.0.1", 5), ("45.10.0.2", 3), ("45.10.0.3", 2), ("45.10.0.4", 1), ("10.1.2.3", 9))
@@ -351,6 +356,26 @@ class IpList(unittest.TestCase):
         for name in names:
             self.assertRegex(name, r"^reputation-[0-9a-f]{32}\.bin$")
         self.assertNotIn("reputation", visit(f"/{UPLOADS}/")[2])
+
+    def test_turning_off_deletes_every_file(self):
+        other = f"{UPLOADS}/reputation-{'ab' * 16}.bin"
+        shell(f"touch {other} {other}.tmp {other}.download")
+        php("set_ip_list_enabled( false );")
+        self.assertEqual(shell(f"ls {UPLOADS} | grep -c reputation || true"), "0")
+
+    def test_turned_off_during_the_download(self):
+        # Another request unticks the box: the running task still has the old options in memory.
+        for off in ("DELETE FROM $wpdb->options WHERE option_name = 'centobs_ip_list_file'",
+                    "UPDATE $wpdb->options SET option_value = REPEAT( 'cd', 16 ) WHERE option_name = 'centobs_ip_list_file'"):
+            with self.subTest(off.split()[0]):
+                set_ip_list()
+                shell(f"rm {UPLOADS}/reputation-*; rm -f wp-content/test-lists/log")
+                result = php("""
+                    add_filter( 'pre_http_request', function ( $answer ) { global $wpdb; $wpdb->query( "%s" ); return $answer; }, 99 );
+                    wp_clear_scheduled_hook( 'centobs_update_ip_list' );
+                    echo update_ip_list( true ), ' ', wp_next_scheduled( 'centobs_update_ip_list' ) ? 'scheduled' : 'not scheduled';""" % off)
+                self.assertEqual(result, "disabled not scheduled")
+                self.assertEqual(shell(f"ls {UPLOADS} | grep -c reputation || true"), "0")
 
     def test_uploads_on_remote_storage(self):
         # Every page would have to read the file over the network: the list and the pause are given up instead.
@@ -777,6 +802,25 @@ class SiteState(unittest.TestCase):
             visit("/")
             self.assertEqual(self.force(read, stream)["buffer_dropped"], 0)
 
+    def test_no_false_loss_after_a_new_installation_on_the_old_table(self):
+        shell("mkdir -p wp-content/mu-plugins && cat > wp-content/mu-plugins/no-drop.php", stdin=NO_DROP)
+        try:
+            for rows_left in (0, 5):
+                with self.subTest(rows_left=rows_left):
+                    add_rows(300)
+                    wp("plugin", "deactivate", SLUG)
+                    wp("plugin", "uninstall", SLUG)
+                    if rows_left:
+                        add_rows(rows_left)
+                    wp("plugin", "install", f"/dist/{SLUG}.zip", "--activate")
+                    self.token = set_token()
+                    time.sleep(3)
+                    visit("/")
+                    self.assertGreater(last_id(), 300)
+                    self.assertLessEqual(self.force()["buffer_dropped"], 1)
+        finally:
+            shell("rm wp-content/mu-plugins/no-drop.php")
+
     def test_late_tasks(self):
         php("wp_schedule_single_event( time() - 1200, 'test_late_task' ); wp_schedule_single_event( time() - 60, 'test_recent_task' );")
         try:
@@ -1074,7 +1118,6 @@ class Deactivation(unittest.TestCase):
         self.assertEqual(count_rows(), 0)
         self.assertEqual(wp("option", "get", "centobs_purge_pending", check=False), "")
 
-
     def test_activation_and_deletion_do_not_wait_for_the_lock(self):
         visit("/")
         with lock(f"{TABLE} READ"):
@@ -1092,11 +1135,36 @@ class Deactivation(unittest.TestCase):
         shell(f"rm -f {UPLOADS}/pause")  # Left by the visits made under the lock.
         self.assertEqual(recorded("/")[1]["route"], "front")
 
+    def test_purge_is_tried_again_until_the_lock_ends(self):
+        visit("/")
+        with lock(f"{TABLE} READ"):
+            wp("plugin", "deactivate", SLUG)
+            wp("plugin", "activate", SLUG)
+        shell(f"rm -f {UPLOADS}/pause")
+        self.assertEqual(recorded("/")[1]["route"], "front")
+        self.assertEqual(count_rows(), 1)  # The old rows are gone.
+        self.assertEqual(wp("option", "get", "centobs_purge_pending", check=False), "")
+        self.assertEqual(wp("option", "get", "centobs_schema"), "1")
+
+    def test_deletion_when_the_table_is_missing_or_refuses(self):
+        self.addCleanup(wp, "plugin", "install", f"/dist/{SLUG}.zip", "--force")
+        wp("plugin", "deactivate", SLUG)
+        shell("mkdir -p wp-content/mu-plugins && cat > wp-content/mu-plugins/no-drop.php", stdin=NO_DROP + """
+            add_filter( 'query', fn( $q ) => str_starts_with( $q, 'DELETE FROM `wp_centobs' ) ? 'DELETE FROM forbidden' : $q );""")
+        try:
+            out = compose("exec", "-T", "cli", "sh", "-c", f"wp plugin uninstall {SLUG} 2>&1; true")
+            self.assertIn("could not be emptied", out)
+            self.assertNotIn("locked", out)
+            sql(f"DROP TABLE {TABLE}")
+            wp("plugin", "uninstall", SLUG)
+        finally:
+            shell("rm wp-content/mu-plugins/no-drop.php")
+        self.assertEqual(sql(OUR_OPTIONS), "")
+
     def test_deletion_without_the_right_to_drop(self):
         # The rows go, even if the empty table has to stay.
         visit("/")
-        shell("mkdir -p wp-content/mu-plugins && cat > wp-content/mu-plugins/no-drop.php", stdin="""<?php
-            add_filter( 'query', fn( $q ) => str_starts_with( $q, 'DROP TABLE' ) ? 'DROP TABLE forbidden' : $q );""")
+        shell("mkdir -p wp-content/mu-plugins && cat > wp-content/mu-plugins/no-drop.php", stdin=NO_DROP)
         try:
             wp("plugin", "deactivate", SLUG)
             add_rows(3)

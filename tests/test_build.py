@@ -2,7 +2,9 @@
 import hashlib
 import os
 import pathlib
+import shutil
 import subprocess
+import tempfile
 import unittest
 import zipfile
 
@@ -52,6 +54,22 @@ class Build(unittest.TestCase):
         finally:
             for f in names:
                 f.unlink(missing_ok=True)
+
+    def test_refuses_a_copy_without_its_repository(self):
+        # Without git, or inside another repository, git lists none of our files.
+        for other_repository in (False, True):
+            with self.subTest(other_repository=other_repository), tempfile.TemporaryDirectory() as d:
+                if other_repository:
+                    subprocess.run(["git", "init", "-q", d], check=True)
+                copy = pathlib.Path(d) / "copy"
+                for name in ("bin", "includes", "languages"):
+                    shutil.copytree(ROOT / name, copy / name)
+                for name in (f"{SLUG}.php", "uninstall.php", "readme.txt", "LICENSE"):
+                    shutil.copy(ROOT / name, copy)
+                r = subprocess.run([str(copy / "bin/build.sh")], capture_output=True, text=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(pathlib.Path(d).parent)})
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("needs a clone", r.stderr)
+                self.assertEqual(list((copy / "dist").glob("*")), [])
 
     def test_versions_agree(self):
         main, readme = (ROOT / f"{SLUG}.php").read_text(), (ROOT / "readme.txt").read_text()
