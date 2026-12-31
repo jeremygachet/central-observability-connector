@@ -39,6 +39,20 @@ class Build(unittest.TestCase):
         languages = {f"languages/{SLUG}{end}" for end in (".pot", "-fr_FR.po", "-fr_FR.mo")}
         self.assertEqual(found, {f"{SLUG}.php", "uninstall.php", "readme.txt", "LICENSE"} | includes | languages)
 
+    def test_files_of_the_collector_stay_out(self):
+        names = [ROOT / n for n in ("test-build.token", "test-build.state", "test-build.ndjson", "test-build.ndjson.1", "includes/test-build.token")]
+        try:
+            for f in names:
+                f.write_text("secret")
+            self.build()
+            with zipfile.ZipFile(ZIP) as z:
+                self.assertEqual([n for n in z.namelist() if "test-build" in n], [])
+            r = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, check=True, capture_output=True, text=True)
+            self.assertNotIn("test-build", r.stdout)  # Ignored by git as well.
+        finally:
+            for f in names:
+                f.unlink(missing_ok=True)
+
     def test_versions_agree(self):
         main, readme = (ROOT / f"{SLUG}.php").read_text(), (ROOT / "readme.txt").read_text()
         version = main.split("const VERSION")[1].split("'")[1]

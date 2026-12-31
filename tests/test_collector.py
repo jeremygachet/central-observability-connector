@@ -196,6 +196,36 @@ class Pull(Base):
         self.assertEqual(sum(p.startswith("/wp-json/") for p in paths), 1)  # Once found, the right address is kept.
         self.assertIn("/?rest_route=/central-observability-connector/v1/events&after=0&", "".join(paths))
 
+    def test_plain_permalinks_when_every_address_reaches_wordpress(self):
+        def home(h):
+            h.send_response(200)
+            h.end_headers()
+            h.wfile.write(b"<html>" + b"x" * 300_000)
+        for name, other in {"redirect": lambda h: h.send(code=301, Location="/"), "home page": home}.items():
+            with self.subTest(name):
+                self.state.unlink(missing_ok=True)
+                self.output.unlink(missing_ok=True)
+                self.site.answer = lambda h, other=other: other(h) if h.path.startswith("/wp-json/") else h.serve()
+                self.assertEqual(self.pull(), 0, self.err.getvalue())
+                self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7])
+                # With a wrong token, the useful message is the one about the 404.
+                self.site.answer = lambda h, other=other: other(h) if h.path.startswith("/wp-json/") else h.send(code=404)
+                self.assertEqual(self.pull(), 1)
+                self.assertIn("token not recognised", self.err.getvalue())
+
+    def test_output_shorter_than_the_state_says(self):
+        self.pull()
+        self.output.write_text("".join(self.output.read_text().splitlines(keepends=True)[:3]))
+        self.assertEqual(self.pull(), 0)
+        self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7])
+
+    def test_lines_of_another_site_in_the_output(self):
+        self.pull()
+        with self.output.open("a") as f:
+            f.write(json.dumps({**event(90, "a" * 16), "site": "other.example"}) + "\n")
+        self.assertEqual(self.pull(), 0)
+        self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7, 90])
+
 
 class Validation(Base):
     def test_route_models(self):
@@ -268,7 +298,8 @@ class Refusals(Base):
     def test_redirect_never_followed(self):
         self.answer(code=302, Location=f"http://127.0.0.1:{self.site.server_port}/elsewhere?after=0")
         self.assertEqual(self.pull(), 1)
-        self.assertEqual(len(self.site.received), 1)
+        self.assertEqual([p for p, _ in self.site.received if "elsewhere" in p], [])
+        self.assertIn("answered 302", self.err.getvalue())
 
     def test_http_refused_by_default(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -401,6 +432,7 @@ class HostileSite(Base):
 
         def body(h):
             h.send_response(200)
+            h.send_header("X-Centobs-Stream", "a" * 16)
             h.end_headers()
             for _ in range(80):
                 h.wfile.write(b" ")
@@ -436,7 +468,7 @@ class Files(Base):
         finally:
             os.umask(previous)
         self.assertEqual({f.name: oct(stat.S_IMODE(f.stat().st_mode)) for f in self.dir.iterdir()},
-                         dict.fromkeys(("token", "state.json", "state.json.lock", "out.ndjson", "out.ndjson.1"), "0o600"))
+                         dict.fromkeys(("token", "state.json", "state.json.lock", "out.ndjson", "out.ndjson.lock", "out.ndjson.1"), "0o600"))
 
     def test_token_readable_by_others(self):
         self.pull()
@@ -491,6 +523,44 @@ class Files(Base):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(collector.main(["--new-token", str(f)]), 1)  # Never overwritten.
         self.assertEqual(f.read_text().strip(), token)
+
+
+class Continuous(Base):
+    """Without --once: the way the collector runs every day."""
+
+    def start(self, *more):
+        args = [a for a in self.arguments("--output", str(self.output), *more) if a != "--once"]
+        p = subprocess.Popen([sys.executable, str(SCRIPT), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.kill(), p.communicate()))
+        end = time.monotonic() + 10
+        while not self.state.exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertTrue(self.state.exists())
+        return p
+
+    def test_waits_between_two_pulls(self):
+        self.site.answer = lambda h: h.send(cursor=7)  # Nothing new: one request per pull.
+        self.start("--interval", "1")
+        time.sleep(3.5)
+        self.assertTrue(3 <= len(self.site.received) <= 6, len(self.site.received))
+
+    def test_stops_when_asked(self):
+        p = self.start()
+        p.terminate()
+        _, err = p.communicate(timeout=5)
+        self.assertEqual((p.returncode, "Traceback" in err), (0, False))
+        self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7])
+
+    def test_state_and_output_belong_to_one_collector(self):
+        self.start()
+        received = len(self.site.received)
+        for option, other, expected in (("--output", "other.ndjson", "state file"), ("--state", "other.json", "output file")):
+            with self.subTest(expected):
+                r = subprocess.run([sys.executable, str(SCRIPT), *self.arguments("--output", str(self.output), option, str(self.dir / other))],
+                                   capture_output=True, text=True, timeout=10)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(f"another collector already uses this {expected}", r.stderr)
+        self.assertEqual(len(self.site.received), received)
 
 
 class Delay(unittest.TestCase):

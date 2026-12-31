@@ -17,7 +17,6 @@ from bench import HERE, SLUG, TABLE, URL, Browser, add_rows, compose, count_rows
 PULL = f"/wp-json/{SLUG}/v1/events"
 SETTINGS = f"/wp-admin/options-general.php?page={SLUG}"
 UPLOADS = f"wp-content/uploads/{SLUG}"
-IP_FILE = f"{UPLOADS}/reputation.bin"
 DAY = 86400
 BASE_FIELDS = {"schema_version", "@timestamp", "event_name", "method", "route", "status", "duration_ms", "db_queries", "memory_peak_mb", "fatal"}
 OTHER_FIELDS = {"fatal_type", "fatal_class", "fatal_file", "fatal_line", "threat", "ip_reputation", "attempts"}
@@ -94,6 +93,8 @@ class Routes(unittest.TestCase):
         item, hook = "/wp-json/neighbour/v1/item/12/abc", "/wp-json/neighbour/v1/hook/9f8e7d6c5b4a39281706abcdef"
         self.assertEqual(recorded(item, headers={"X-Test-Trust": "1"})[1]["route"], "rest:/neighbour/v1/item/{id}/{name}")
         self.assertEqual(recorded(hook, headers={"X-Test-Trust": "1"})[1]["route"], "rest:/neighbour/v1/hook/{redacted}")
+        optional = "/wp-json/neighbour/v1/optional/9f8e7d6c5b4a39281706abcdef/3"
+        self.assertEqual(recorded(optional, headers={"X-Test-Trust": "1"})[1]["route"], "rest:/neighbour/v1/optional/{redacted}")
         # A broken filter does not break the page and reveals nothing.
         code, e = recorded(item, headers={"X-Test-Broken-Filter": "1"})
         self.assertEqual((code, e["route"]), (200, "rest:/neighbour/v1/{...}"))
@@ -165,6 +166,17 @@ class FatalErrors(unittest.TestCase):
             self.assertTrue(e["fatal"])
             self.assertNotIn("fatal_class", e)
 
+    def test_exception_with_a_previous_one(self):
+        # PHP writes the previous exception first, but gives the file and line of the last one.
+        e = recorded("/?test_previous=1")[1]
+        self.assertEqual((e["fatal"], e["fatal_file"]), (True, "plugins/neighbour-plugin/neighbour-plugin.php"))
+        self.assertNotIn("fatal_class", e)
+
+    def test_name_of_a_generated_file(self):
+        for folder in ("cache", "data/tmp", "uploads"):
+            with self.subTest(folder):
+                self.assertEqual(recorded(f"/?test_generated_file={folder}")[1]["fatal_file"], "other")
+
     def test_missing_function(self):
         self.assertEqual(recorded("/?test_missing_function=1")[1]["fatal_class"], "Error")
 
@@ -176,6 +188,8 @@ class FatalErrors(unittest.TestCase):
     def test_other_plugins_still_see_the_error(self):
         order = json.loads(wp("option", "get", "active_plugins", "--format=json"))
         self.assertLess(order.index(f"{SLUG}/{SLUG}.php"), order.index("zz-error-reader.php"))
+        name = "ab" * 16
+        wp("option", "update", "centobs_ip_list_file", name)
         old = f"mkdir -p {UPLOADS} && touch -d @{int(time.time()) - 61} {UPLOADS}/pause"
         cases = {
             "no marker": ("true", ""),
@@ -183,22 +197,23 @@ class FatalErrors(unittest.TestCase):
             "paused": (f"mkdir -p {UPLOADS} && touch {UPLOADS}/pause", ""),
             "end of pause": (old, ""),
             "end of pause, protected folder": (f"{old} && chmod 555 {UPLOADS}", ""),
-            "unreadable lists": (f"mkdir -p {UPLOADS} && touch {IP_FILE} && chmod 000 {IP_FILE}", ""),
+            "unreadable list": (f"mkdir -p {UPLOADS} && touch {UPLOADS}/reputation-{name}.bin && chmod 000 {UPLOADS}/reputation-{name}.bin", ""),
             "invalid address": ("true", ""),
         }
         reset = f"chmod -R u+rwX {UPLOADS} 2>/dev/null; rm -rf {UPLOADS}"
-        wp("option", "update", "centobs_ip_lists_enabled", "1")
+        wp("option", "update", "centobs_ip_list_enabled", "1")
         try:
-            for name, (prepare, more) in cases.items():
-                with self.subTest(name):
+            for case, (prepare, more) in cases.items():
+                with self.subTest(case):
                     shell(f"{reset}; {prepare}")
-                    headers = {"X-Test-Ip": "anything" if name == "invalid address" else "45.10.0.1"}
+                    headers = {"X-Test-Ip": "anything" if case == "invalid address" else "45.10.0.1"}
                     self.assertIn("last=1:Uncaught DomainException", visit("/?test_reader=1&test_exception=1" + more, headers=headers)[2])
                     # Without an error, none is made up.
                     self.assertIn("last=none", visit("/wp-json/no/such/route?test_reader=1" + more, headers=headers)[2])
         finally:
             shell(reset)
-            wp("option", "update", "centobs_ip_lists_enabled", "0")
+            wp("option", "update", "centobs_ip_list_enabled", "0")
+            wp("option", "delete", "centobs_ip_list_file", check=False)
 
     def test_error_visible_when_the_table_is_locked_or_missing(self):
         path = "/?test_reader=1&test_exception=1"
@@ -287,28 +302,25 @@ class Threats(unittest.TestCase):
         self.assertLess(seconds, 5)
 
 
-def set_ip_lists(ipsum=None, drop4=None, drop6=None, filler=12000):
-    """Puts local lists in place and updates; returns the result."""
+def set_ip_list(ipsum=None, filler=12000):
+    """Puts a local list in place and updates; returns the result."""
     scores = (("45.10.0.1", 5), ("45.10.0.2", 3), ("45.10.0.3", 2), ("45.10.0.4", 1), ("10.1.2.3", 9))
     text = "# IPsum\n" + "".join(f"{ip}\t{n}\n" for ip, n in scores) + "".join(f"46.{i >> 8}.{i & 255}.9\t1\n" for i in range(filler))
-    meta = '{"type":"metadata","timestamp":1798378004,"size":1,"records":%d,"copyright":"(c) 2026 The Spamhaus Project SLU"}\n'
-    v4 = ["45.20.0.0/16"] + [f"47.{i >> 8}.{i & 255}.0/24" for i in range(700)]
-    v6 = ["2a0e:1234::/32"] + [f"2a0f:{i:x}::/48" for i in range(1, 40)]
-    drop = lambda ranges: "".join('{"cidr":"%s","sblid":"SBL1","rir":"x"}\n' % c for c in ranges) + meta % len(ranges)
-    files = {"ipsum.txt": text if ipsum is None else ipsum, "drop_v4.json": drop(v4) if drop4 is None else drop4,
-             "drop_v6.json": drop(v6) if drop6 is None else drop6}
-    for name, content in files.items():
-        shell(f"mkdir -p wp-content/test-lists && cat > wp-content/test-lists/{name}", stdin=content)
-    return php("set_ip_lists_enabled( true ); echo update_ip_lists( true );")
+    shell("mkdir -p wp-content/test-lists && cat > wp-content/test-lists/ipsum.txt", stdin=text if ipsum is None else ipsum)
+    return php("set_ip_list_enabled( true ); echo update_ip_list( true );")
 
 
-class IpLists(unittest.TestCase):
+def ip_file():
+    return shell(f"ls {UPLOADS}/reputation-*.bin")
+
+
+class IpList(unittest.TestCase):
     def setUp(self):
-        self.assertEqual(set_ip_lists(), "ok")
+        self.assertEqual(set_ip_list(), "ok")
 
     @classmethod
     def tearDownClass(cls):
-        php("set_ip_lists_enabled( false );")
+        php("set_ip_list_enabled( false );")
 
     def reputation(self, ip, **headers):
         return recorded("/hello-world/", headers={"X-Test-Ip": ip, **headers})[1].get("ip_reputation")
@@ -316,17 +328,38 @@ class IpLists(unittest.TestCase):
     def update(self, prepare="true"):
         """Prepares, forces an update, and returns (result, requests made)."""
         shell(f"rm -f wp-content/test-lists/log; {prepare}")
-        result = php("echo update_ip_lists( true );")
+        result = php("echo update_ip_list( true );")
         return result, [json.loads(line) for line in shell("cat wp-content/test-lists/log").splitlines()]
 
     def test_levels(self):
         for ip, expected in [("45.10.0.1", "malicious"), ("45.10.0.2", "malicious"), ("45.10.0.3", "suspicious"),
-                             ("45.10.0.4", "suspicious"), ("45.10.0.5", None), ("45.20.0.0", "malicious"),
-                             ("45.20.255.255", "malicious"), ("45.21.0.0", None), ("45.19.255.255", None),
-                             ("2a0e:1234::1", "malicious"), ("2a0e:1235::1", None), ("::ffff:45.10.0.1", "malicious"),
+                             ("45.10.0.4", "suspicious"), ("45.10.0.5", None), ("::ffff:45.10.0.1", "malicious"), ("2a0e:1234::1", None),
+                             ("46.0.0.9", "suspicious"), ("46.46.223.9", "suspicious"), ("46.46.224.9", None),
                              ("10.1.2.3", None), ("0.0.0.0", None), ("255.255.255.255", None), ("anything", None)]:
             with self.subTest(ip):
                 self.assertEqual(self.reputation(ip), expected)
+
+    def test_file_name_cannot_be_guessed(self):
+        # .htaccess files do nothing on nginx: the name itself has to protect the file.
+        names = {pathlib.Path(ip_file()).name}
+        for _ in range(2):
+            php("set_ip_list_enabled( false );")
+            self.assertEqual(shell(f"ls {UPLOADS} | grep -c reputation || true"), "0")
+            set_ip_list()
+            names.add(pathlib.Path(ip_file()).name)
+        self.assertEqual(len(names), 3)
+        for name in names:
+            self.assertRegex(name, r"^reputation-[0-9a-f]{32}\.bin$")
+        self.assertNotIn("reputation", visit(f"/{UPLOADS}/")[2])
+
+    def test_uploads_on_remote_storage(self):
+        # Every page would have to read the file over the network: the list and the pause are given up instead.
+        self.assertEqual(json.loads(php("""
+            add_filter( 'upload_dir', fn( $d ) => array_merge( $d, array( 'basedir' => 'php://memory' ) ) );
+            start_pause();
+            Request_State::$paused = null;
+            echo wp_json_encode( array( data_dir(), update_ip_list( true ), ip_reputation( '45.10.0.1' ), is_paused() ) );""")),
+            ["", "folder_not_writable", None, False])
 
     def test_only_the_address_of_the_connection_counts(self):
         forged = {"X-Forwarded-For": "45.10.0.1", "X-Real-Ip": "45.10.0.1", "Client-Ip": "45.10.0.1", "Forwarded": "for=45.10.0.1"}
@@ -348,88 +381,82 @@ class IpLists(unittest.TestCase):
         self.assertEqual(found["login_failed"], {"schema_version": 1, "route": "login", "attempts": 1, "ip_reputation": "suspicious"})
 
     def test_conditional_request(self):
-        shell(f"touch -d @{int(time.time()) - 3 * DAY} {IP_FILE}")
+        shell(f"touch -d @{int(time.time()) - 3 * DAY} {ip_file()}")
         result, requests = self.update()
-        self.assertEqual((result, [r[1] for r in requests]), ("ok", [304] * 3))
-        self.assertGreater(int(shell(f"stat -c %Y {IP_FILE}")), time.time() - 60)
+        self.assertEqual((result, [r[1] for r in requests]), ("ok", [304]))
+        self.assertGreater(int(shell(f"stat -c %Y {ip_file()}")), time.time() - 60)
         self.assertEqual(self.reputation("45.10.0.1"), "malicious")
-        # A single list changes: the two others come from the file already there.
         result, requests = self.update("sed -i 's/^45.10.0.1\t.*/45.10.0.9\t9/' wp-content/test-lists/ipsum.txt")
-        self.assertEqual((result, [r[1] for r in requests]), ("ok", [200, 304, 304]))
-        self.assertEqual([self.reputation(ip) for ip in ("45.10.0.1", "45.10.0.9", "45.20.0.1", "2a0e:1234::1")],
-                         [None, "malicious", "malicious", "malicious"])
-        # Without a usable file, everything is asked for again.
-        self.assertEqual([r[1] for r in self.update(f"echo x > {IP_FILE}")[1]], [200] * 3)
+        self.assertEqual((result, [r[1] for r in requests]), ("ok", [200]))
+        self.assertEqual([self.reputation(ip) for ip in ("45.10.0.1", "45.10.0.9")], [None, "malicious"])
+        # Without a usable file, the whole list is asked for again.
+        self.assertEqual([r[1] for r in self.update(f"echo x > {ip_file()}")[1]], [200])
 
     def test_what_is_sent_and_accepted(self):
         for name, _, redirects, limit, agent in self.update()[1]:
-            self.assertEqual((redirects, agent), (0, SLUG))
-            self.assertLessEqual(limit, 8 * 2**20 if name == "ipsum.txt" else 2**20)
-        result = self.update(f"rm {IP_FILE}; touch wp-content/test-lists/redirect")[0]
+            self.assertEqual((name, redirects, agent), ("ipsum.txt", 0, SLUG))
+            self.assertLessEqual(limit, 8 * 2**20)
+        result = self.update(f"rm {ip_file()}; touch wp-content/test-lists/redirect")[0]
         shell("rm wp-content/test-lists/redirect")
-        self.assertEqual(result, "ipsum: download_failed")
-        self.assertEqual(set_ip_lists(drop4="\n" * (2 * 2**20)), "drop4: too_large")
+        self.assertEqual(result, "download_failed")
+        self.assertEqual(set_ip_list("\n" * (8 * 2**20)), "too_large")
 
     def test_memory_for_a_hostile_list(self):
         shell("yes '1.1.1.1\t1' | head -c 7000000 > wp-content/test-lists/ipsum.txt")
-        peak = php("ini_set( 'memory_limit', '128M' ); $a = memory_get_usage(); update_ip_lists( true ); echo ( memory_get_peak_usage() - $a ) / 1048576;")
+        peak = php("ini_set( 'memory_limit', '128M' ); $a = memory_get_usage(); update_ip_list( true ); echo ( memory_get_peak_usage() - $a ) / 1048576;")
         self.assertLess(float(peak), 40)
 
     def test_wrong_lists_refused(self):
-        before = shell(f"sha256sum {IP_FILE}")
-        wide = "".join('{"cidr":"%d.0.0.0/2"}\n' % (64 * (i % 4)) for i in range(700)) + '{"type":"metadata","records":700,"timestamp":1}\n'
+        before = shell(f"sha256sum {ip_file()}")
         half = "".join(f"46.0.{i >> 8}.{i & 255}\t{'x' if i % 2 else 1}\n" for i in range(24000))
-        for name, (lists, expected) in {
-            "html": ({"ipsum": "<html>broken</html>"}, "ipsum: unexpected_content"), "empty": ({"ipsum": ""}, "ipsum: too_short"),
-            "short": ({"filler": 100}, "ipsum: too_short"), "half wrong": ({"ipsum": half}, "ipsum: unexpected_content"),
-            "no metadata": ({"drop4": '{"cidr":"45.0.0.0/24"}\n' * 700}, "drop4: incomplete"),
-            "cut": ({"drop4": '{"cidr":"45.0.0.0/8"}\n{"type":"metadata","records":999,"timestamp":1}\n'}, "drop4: incomplete"),
-            "huge ranges": ({"drop4": wide}, "drop4: unexpected_content"), "drop6 html": ({"drop6": "<html>"}, "drop6: unexpected_content"),
+        for name, (options, expected) in {
+            "html": ({"ipsum": "<html>broken</html>"}, "unexpected_content"), "empty": ({"ipsum": ""}, "too_short"),
+            "short": ({"filler": 100}, "too_short"), "half wrong": ({"ipsum": half}, "unexpected_content"),
         }.items():
             with self.subTest(name):
-                self.assertEqual(set_ip_lists(**lists), expected)
-                self.assertEqual(shell(f"sha256sum {IP_FILE}"), before)
-        self.assertEqual(shell(f"ls -A {UPLOADS}"), ".htaccess\nindex.html\nreputation.bin")
+                self.assertEqual(set_ip_list(**options), expected)
+                self.assertEqual(shell(f"sha256sum {ip_file()}"), before)
+        self.assertEqual(shell(f"ls -A {UPLOADS}").split("\n"), [".htaccess", "index.html", pathlib.Path(ip_file()).name])
         self.assertEqual(self.reputation("45.10.0.1"), "malicious")
 
     def test_delay_after_failures(self):
-        read = lambda: json.loads(wp("option", "get", "centobs_ip_lists", "--format=json"))
+        read = lambda: json.loads(wp("option", "get", "centobs_ip_list", "--format=json"))
         shell("rm wp-content/test-lists/ipsum.txt")
         for n, hours in enumerate((1, 3, 9, 23), 1):
-            php("update_ip_lists( true );")
+            php("update_ip_list( true );")
             self.assertEqual(read()["failures"], n)
-            self.assertLessEqual(int(php("echo wp_next_scheduled( 'centobs_update_ip_lists' ) - time();")), hours * 3600 + 5)
-            self.assertEqual(php(f"echo ip_lists_delay( {n} );"), str(hours * 3600))
-            self.assertEqual(php("echo update_ip_lists();"), "too_early")
+            self.assertLessEqual(int(php("echo wp_next_scheduled( 'centobs_update_ip_list' ) - time();")), hours * 3600 + 5)
+            self.assertEqual(php(f"echo ip_list_delay( {n} );"), str(hours * 3600))
+            self.assertEqual(php("echo update_ip_list();"), "too_early")
         # When its time comes, the new try happens, without waiting for the next day.
-        php("$o = get_option( 'centobs_ip_lists' ); $o['failures'] = 1; $o['tried'] -= 3601; update_option( 'centobs_ip_lists', $o );")
-        self.assertEqual(php("echo update_ip_lists();"), "ipsum: download_failed")
-        self.assertIn("ipsum: download failed", Browser().log_in("test-admin")(SETTINGS)[2])
-        self.assertEqual(set_ip_lists(), "ok")
+        php("$o = get_option( 'centobs_ip_list' ); $o['failures'] = 1; $o['tried'] -= 3601; update_option( 'centobs_ip_list', $o );")
+        self.assertEqual(php("echo update_ip_list();"), "download_failed")
+        self.assertIn("refused (download failed)", Browser().log_in("test-admin")(SETTINGS)[2])
+        self.assertEqual(set_ip_list(), "ok")
         self.assertEqual(read()["failures"], 0)
 
     def test_clock_set_back(self):
-        php(f"$o = get_option( 'centobs_ip_lists' ); $o['tried'] = time() + {365 * DAY}; update_option( 'centobs_ip_lists', $o );")
-        self.assertEqual(php("echo update_ip_lists();"), "ok")
-        shell(f"touch -d @{int(time.time()) + 30 * DAY} {IP_FILE}")
+        php(f"$o = get_option( 'centobs_ip_list' ); $o['tried'] = time() + {365 * DAY}; update_option( 'centobs_ip_list', $o );")
+        self.assertEqual(php("echo update_ip_list();"), "ok")
+        shell(f"touch -d @{int(time.time()) + 30 * DAY} {ip_file()}")
         self.assertIsNone(self.reputation("45.10.0.1"))
 
     def test_off_by_default(self):
-        php("set_ip_lists_enabled( false );")
-        self.assertNotIn("centobs_update_ip_lists", scheduled())
-        self.assertEqual(shell(f"ls {IP_FILE} 2>/dev/null || echo gone"), "gone")
+        php("set_ip_list_enabled( false );")
+        self.assertNotIn("centobs_update_ip_list", scheduled())
+        self.assertEqual(shell(f"ls {UPLOADS} | grep -c reputation || true"), "0")
         self.assertIsNone(self.reputation("45.10.0.1"))
-        self.assertEqual(php("echo update_ip_lists( true );"), "disabled")
-        wp("option", "delete", "centobs_ip_lists_enabled")
-        self.assertEqual(php("echo update_ip_lists( true );"), "disabled")
+        self.assertEqual(php("echo update_ip_list( true );"), "disabled")
+        wp("option", "delete", "centobs_ip_list_enabled")
+        self.assertEqual(php("echo update_ip_list( true );"), "disabled")
 
     def test_random_hour(self):
         delays = json.loads(php("""
             $d = array();
             for ( $i = 0; $i < 8; $i++ ) {
-                set_ip_lists_enabled( false ); set_ip_lists_enabled( true );
+                set_ip_list_enabled( false ); set_ip_list_enabled( true );
                 foreach ( _get_cron_array() as $time => $hooks ) {
-                    foreach ( $hooks['centobs_update_ip_lists'] ?? array() as $e ) { if ( $e['schedule'] ) { $d[] = $time - time(); } }
+                    foreach ( $hooks['centobs_update_ip_list'] ?? array() as $e ) { if ( $e['schedule'] ) { $d[] = $time - time(); } }
                 }
             }
             echo wp_json_encode( $d );"""))
@@ -439,19 +466,19 @@ class IpLists(unittest.TestCase):
 
     def test_one_download_a_day(self):
         count = lambda: int(shell("cat wp-content/test-lists/log 2>/dev/null | wc -l"))
-        self.assertIn("centobs_update_ip_lists", scheduled())
+        self.assertIn("centobs_update_ip_list", scheduled())
         n = count()
-        wp("cron", "event", "run", "centobs_update_ip_lists")
+        wp("cron", "event", "run", "centobs_update_ip_list")
         self.assertEqual(count(), n)
-        php("$o = get_option( 'centobs_ip_lists' ); $o['tried'] -= DAY_IN_SECONDS; update_option( 'centobs_ip_lists', $o );")
-        wp("cron", "event", "run", "centobs_update_ip_lists")
-        self.assertEqual(count(), n + 3)
+        php("$o = get_option( 'centobs_ip_list' ); $o['tried'] -= DAY_IN_SECONDS; update_option( 'centobs_ip_list', $o );")
+        wp("cron", "event", "run", "centobs_update_ip_list")
+        self.assertEqual(count(), n + 1)
 
     def test_uploads_folder_moved(self):
         wp("option", "update", "upload_path", "wp-content/moved")
         try:
-            self.assertEqual(set_ip_lists(), "ok")
-            shell(f"test -f wp-content/moved/{SLUG}/reputation.bin")
+            self.assertEqual(set_ip_list(), "ok")
+            shell(f"ls wp-content/moved/{SLUG}/reputation-*.bin")
             self.assertEqual(self.reputation("45.10.0.1"), "malicious")
         finally:
             wp("option", "update", "upload_path", "")
@@ -461,19 +488,19 @@ class IpLists(unittest.TestCase):
         # A download can outlast the patience of MySQL: the result must be saved all the same.
         php("""
             add_filter( 'pre_http_request', function ( $r ) { $GLOBALS['wpdb']->query( 'SET SESSION wait_timeout = 1' ); sleep( 2 ); return $r; }, 99 );
-            delete_option( 'centobs_ip_lists' );
-            update_ip_lists( true );""")
-        self.assertEqual(json.loads(wp("option", "get", "centobs_ip_lists", "--format=json")).get("result"), "ok")
+            delete_option( 'centobs_ip_list' );
+            update_ip_list( true );""")
+        self.assertEqual(json.loads(wp("option", "get", "centobs_ip_list", "--format=json")).get("result"), "ok")
 
     def test_file_damaged_expired_or_missing(self):
-        for name, command in {"cut": f"head -c 5000 {IP_FILE} > x && cat x > {IP_FILE} && rm x", "anything": f"echo zzzz > {IP_FILE}",
-                              "empty": f": > {IP_FILE}", "missing": f"rm {IP_FILE}"}.items():
+        for name, command in {"cut": "head -c 5000 FILE > x && cat x > FILE && rm x", "anything": "echo zzzz > FILE",
+                              "empty": ": > FILE", "missing": "rm FILE"}.items():
             with self.subTest(name):
-                set_ip_lists()
-                shell(command)
-                self.assertIsNone(self.reputation("45.20.0.1"))
-        set_ip_lists()
-        shell(f"touch -d @{int(time.time()) - 8 * DAY} {IP_FILE}")
+                set_ip_list()
+                shell(command.replace("FILE", ip_file()))
+                self.assertIsNone(self.reputation("45.10.0.1"))
+        set_ip_list()
+        shell(f"touch -d @{int(time.time()) - 8 * DAY} {ip_file()}")
         self.assertIsNone(self.reputation("45.10.0.1"))
 
     def test_fast_search(self):
@@ -483,10 +510,8 @@ class IpLists(unittest.TestCase):
             sort( $t ); echo $t[250] / 1e6;"""))
         self.assertLess(ms, 0.5)
 
-    def test_credit_and_date_shown(self):
-        page = Browser().log_in("test-admin")(SETTINGS)[2]
-        for text in ("(c) 2026 The Spamhaus Project SLU", "December 27, 2026", "https://www.spamhaus.org/blocklists/drop-fair-use-policy/", "IPsum"):
-            self.assertIn(text, page)
+    def test_source_shown(self):
+        self.assertIn("https://github.com/stamparm/ipsum", Browser().log_in("test-admin")(SETTINGS)[2])
 
 
 class RealDownload(unittest.TestCase):
@@ -494,33 +519,38 @@ class RealDownload(unittest.TestCase):
 
     ROUTER = """<?php
 $path = parse_url( $_SERVER['REQUEST_URI'], PHP_URL_PATH );
+if ( str_contains( $_SERVER['HTTP_ACCEPT_ENCODING'] ?? '', 'gzip' ) ) { header( 'Content-Encoding: gzip' ); echo gzencode( 'compressed' ); return; }
 if ( '/moved' === $path ) { header( 'Location: /list', true, 302 ); return; }
 header( 'ETag: "v1"' );
 if ( '"v1"' === ( $_SERVER['HTTP_IF_NONE_MATCH'] ?? '' ) ) { http_response_code( 304 ); return; }
 echo str_repeat( 'x', '/big' === $path ? 3000000 : 1000 );
 """
 
-    def download(self, path, etag="", size=100000):
-        return php(f"""
+    def download(self, path, etag="", size=100000, without_curl=False):
+        code = f"""namespace CentralObservabilityConnector;
             add_filter( 'http_request_host_is_external', '__return_true' );
             $file = get_temp_dir() . 'list.tmp';
             try {{
-                $r = download_list( array( 'url' => 'http://127.0.0.1:8080{path}', 'bytes' => {size} ), $file, '{etag}' );
+                $r = download_list( 'http://127.0.0.1:8080{path}', {size}, $file, '{etag}' );
                 echo null === $r ? 'unchanged' : $r . ' ' . filesize( $file );
             }} catch ( \\DomainException $e ) {{ echo $e->getMessage(), ' ', is_file( $file ) ? filesize( $file ) : 0; }}
-            @unlink( $file );""")
+            @unlink( $file );"""
+        php_options = ["-d", "disable_functions=curl_init,curl_exec"] if without_curl else []
+        return compose("exec", "-T", "cli", "php", *php_options, "/usr/local/bin/wp", "eval", code)
 
     def test_etag_redirect_and_size_limit(self):
         shell("cat > /tmp/router.php", stdin=self.ROUTER)
         compose("exec", "-d", "cli", "php", "-S", "127.0.0.1:8080", "/tmp/router.php")
         self.addCleanup(shell, "pkill -f router.php", check=False)
         time.sleep(1)
-        self.assertEqual(self.download("/list"), '"v1" 1000')
-        self.assertEqual(self.download("/list", etag='"v1"'), "unchanged")
-        self.assertIn("download_failed", self.download("/moved"))
-        message, size = self.download("/big").rsplit(" ", 1)
-        self.assertEqual(message, "too_large")
-        self.assertLessEqual(int(size), 100001)
+        for without_curl in (False, True):  # Without curl, WordPress would save a compressed answer as it is.
+            with self.subTest(without_curl=without_curl):
+                self.assertEqual(self.download("/list", without_curl=without_curl), '"v1" 1000')
+                self.assertEqual(self.download("/list", etag='"v1"', without_curl=without_curl), "unchanged")
+                self.assertIn("download_failed", self.download("/moved", without_curl=without_curl))
+                message, size = self.download("/big", without_curl=without_curl).rsplit(" ", 1)
+                self.assertEqual(message, "too_large")
+                self.assertLessEqual(int(size), 100001)
 
 
 class Pull(unittest.TestCase):
@@ -727,6 +757,35 @@ class SiteState(unittest.TestCase):
         expected = last_id() - 50
         self.assertEqual(self.force(90000, "0123456789abcdef")["buffer_dropped"], expected)
 
+    def test_no_false_loss_when_numbering_goes_on(self):
+        add_rows(300)
+        time.sleep(6)
+        read = pull(self.token)[1]["X-Centobs-Cursor"]
+        with self.subTest("host that forbids TRUNCATE"):
+            php("""add_filter( 'query', fn( $q ) => str_starts_with( $q, 'TRUNCATE' ) ? 'TRUNCATE TABLE forbidden' : $q );
+                with_short_waits( __NAMESPACE__ . '\\\\empty_buffer' );""")
+            self.assertEqual(count_rows(), 0)
+            visit("/")
+            self.assertGreater(last_id(), int(read))
+            self.assertLessEqual(self.force()["buffer_dropped"], 1)
+        with self.subTest("rows deleted while the plugin was stopped"):
+            time.sleep(6)
+            h = pull(self.token)[1]
+            read, stream = h["X-Centobs-Cursor"], h["X-Centobs-Stream"]
+            sql(f"DELETE FROM {TABLE}")
+            self.assertEqual(pull(self.token, read, stream=stream, checkpoint=h["X-Centobs-Checkpoint"])[1]["X-Centobs-Stream"], stream)
+            visit("/")
+            self.assertEqual(self.force(read, stream)["buffer_dropped"], 0)
+
+    def test_late_tasks(self):
+        php("wp_schedule_single_event( time() - 1200, 'test_late_task' ); wp_schedule_single_event( time() - 60, 'test_recent_task' );")
+        try:
+            late = int(php("echo count_late_tasks( time() );"))
+            php("wp_clear_scheduled_hook( 'test_late_task' );")
+            self.assertEqual(int(php("echo count_late_tasks( time() );")), late - 1)
+        finally:
+            php("wp_clear_scheduled_hook( 'test_late_task' ); wp_clear_scheduled_hook( 'test_recent_task' );")
+
     def test_answer_lost_on_the_way(self):
         # The site answered, the collector received nothing and stayed off: the rows deleted since are losses.
         for _ in range(5):
@@ -864,6 +923,13 @@ class Locks(unittest.TestCase):
         self.age_pause()
         self.assertEqual(recorded("/hello-world/")[1]["route"], "page:post")
         self.assertEqual(shell(f"ls {self.MARKER} 2>/dev/null || echo gone"), "gone")
+
+    def test_one_request_tries_after_the_pause(self):
+        shell(f"mkdir -p {UPLOADS} && touch {self.MARKER}")
+        self.age_pause()
+        answers = "echo wp_json_encode( array( is_paused(), Request_State::$probing ) );"
+        self.assertEqual(json.loads(php(answers)), [False, True])
+        self.assertEqual(json.loads(php(answers)), [True, False])  # The first one has not finished: the next ones do not try.
 
     def test_a_pull_also_ends_the_pause(self):
         with lock(f"{TABLE} READ"):
@@ -1009,7 +1075,62 @@ class Deactivation(unittest.TestCase):
         self.assertEqual(wp("option", "get", "centobs_purge_pending", check=False), "")
 
 
+    def test_activation_and_deletion_do_not_wait_for_the_lock(self):
+        visit("/")
+        with lock(f"{TABLE} READ"):
+            self.deactivate()
+            seconds, _ = timed(wp, "plugin", "activate", SLUG)
+            self.assertLess(seconds, 12)
+            wp("plugin", "deactivate", SLUG)
+            seconds, out = timed(compose, "exec", "-T", "cli", "sh", "-c", f"wp plugin uninstall {SLUG} 2>&1; true")
+            self.assertLess(seconds, 15)
+            self.assertIn("locked", out)
+        # Nothing was half deleted: the plugin is still there and can be deleted later.
+        self.assertNotEqual(sql(OUR_OPTIONS), "")
+        shell(f"test -f wp-content/plugins/{SLUG}/uninstall.php")
+        self.assertEqual(wp("plugin", "activate", SLUG)[:7], "Plugin ")
+        self.assertEqual(recorded("/")[1]["route"], "front")
+
+    def test_deletion_without_the_right_to_drop(self):
+        # The rows go, even if the empty table has to stay.
+        visit("/")
+        shell("mkdir -p wp-content/mu-plugins && cat > wp-content/mu-plugins/no-drop.php", stdin="""<?php
+            add_filter( 'query', fn( $q ) => str_starts_with( $q, 'DROP TABLE' ) ? 'DROP TABLE forbidden' : $q );""")
+        try:
+            wp("plugin", "deactivate", SLUG)
+            add_rows(3)
+            wp("plugin", "uninstall", SLUG)
+        finally:
+            shell("rm wp-content/mu-plugins/no-drop.php")
+            wp("plugin", "install", f"/dist/{SLUG}.zip")
+        self.assertEqual(count_rows(), 0)
+        self.assertEqual(sql(OUR_OPTIONS), "")
+
+    def test_another_plugin_redirects_during_a_bulk_deactivation(self):
+        # WordPress has not saved anything yet: "is deactivated" would be false.
+        admin = Browser().log_in("test-admin")
+        nonce = re.search(r'name="_wpnonce" value="([0-9a-f]+)"', admin("/wp-admin/plugins.php")[2])[1]
+        wp("option", "update", "test_redirect", "1")
+        visit("/")
+        try:
+            with lock(f"{TABLE} READ"):
+                body = urllib.parse.urlencode([("action", "deactivate-selected"), ("_wpnonce", nonce), ("checked[]", f"{SLUG}/{SLUG}.php"),
+                                               ("checked[]", "neighbour-plugin/neighbour-plugin.php")]).encode()
+                code, _, page = admin("/wp-admin/plugins.php", body)
+        finally:
+            wp("option", "delete", "test_redirect")
+        self.assertEqual(code, 302, page[:300])
+        self.assertIn(SLUG, wp("option", "get", "active_plugins", "--format=json"))
+
+
 class Schema(unittest.TestCase):
+    def test_table_name_in_another_case(self):
+        # Some servers keep table names in lower case, whatever the case of the prefix.
+        self.assertEqual(php("""
+            $wpdb->prefix = 'WP_';
+            add_filter( 'query', fn( $q ) => str_starts_with( $q, 'SHOW TABLES' ) ? "SELECT 'wp_centobs_events'" : $q );
+            echo table_exists( table() ) ? 'yes' : 'no';"""), "yes")
+
     def test_update_without_activation(self):
         self.assertEqual(wp("option", "get", "centobs_schema"), "1")
         sql(f"ALTER TABLE {TABLE} DROP COLUMN failed_logins")
@@ -1092,29 +1213,31 @@ class Settings(unittest.TestCase):
         self.assertEqual(wp("option", "get", "centobs_fingerprint"), before)
 
     def test_options(self):
-        read = lambda: [wp("option", "get", f"centobs_{n}", check=False) for n in ("ip_lists_enabled", "detect_threats")]
-        wp("option", "delete", "centobs_ip_lists_enabled", check=False)
+        read = lambda: [wp("option", "get", f"centobs_{n}", check=False) for n in ("ip_list_enabled", "detect_threats")]
+        wp("option", "delete", "centobs_ip_list_enabled", check=False)
         page = self.admin(SETTINGS)[2]
-        boxes = {n: "checked" in re.search(rf'<input[^>]*name="{n}"[^>]*>', page)[0] for n in ("ip_lists", "detect_threats")}
-        self.assertEqual(boxes, {"ip_lists": False, "detect_threats": True})
-        for text in ("raw.githubusercontent.com", "www.spamhaus.org", "IP address of your server"):
+        boxes = {n: "checked" in re.search(rf'<input[^>]*name="{n}"[^>]*>', page)[0] for n in ("ip_list", "detect_threats")}
+        self.assertEqual(boxes, {"ip_list": False, "detect_threats": True})
+        for text in ("raw.githubusercontent.com", "IP address of your server"):
             self.assertIn(text, page)
         n = self.nonce(page, "centobs_save_options")
-        self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce=n, ip_lists="1")[0], 302)
+        self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce=n, ip_list="1")[0], 302)
         self.assertEqual(read(), ["1", "0"])
-        self.assertIn("centobs_update_ip_lists", scheduled())
+        self.assertIn("centobs_update_ip_list", scheduled())
         self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce="0000000000")[0], 403)
         self.assertEqual(self.post(self.editor, "centobs_save_options", _wpnonce=n)[0], 403)
         self.assertEqual(read(), ["1", "0"])
         self.post(self.admin, "centobs_save_options", _wpnonce=n, detect_threats="1")
         self.assertEqual(read(), ["0", "1"])
-        self.assertNotIn("centobs_update_ip_lists", scheduled())
+        self.assertNotIn("centobs_update_ip_list", scheduled())
 
     def test_unknown_notice_not_shown(self):
         self.assertNotIn("<script>xss", self.admin(SETTINGS + "&centobs_notice=%3Cscript%3Exss")[2])
 
     def test_privacy_text_suggested(self):
-        self.assertIn("Central Observability Connector stores technical measurements", self.admin("/wp-admin/options-privacy.php?tab=policyguide")[2])
+        page = self.admin("/wp-admin/options-privacy.php?tab=policyguide")[2]
+        for text in ("Central Observability Connector stores technical measurements", "malicious", "failed logins", "name of your theme"):
+            self.assertIn(text, page)
 
     def test_french_translation(self):
         # Written directly: WordPress refuses a language whose own translation is not installed.
@@ -1162,6 +1285,7 @@ class WithTheCollector(unittest.TestCase):
                 for turn in range(3):
                     if turn == 2:
                         wp("option", "update", "permalink_structure", "")
+                        wp("rewrite", "flush")  # From now on, WordPress redirects /wp-json/ elsewhere.
                         wp("option", "update", "test_blank_line", "1")
                         wp("option", "update", "test_early_rest", "1")
                     visit("/")
@@ -1173,6 +1297,7 @@ class WithTheCollector(unittest.TestCase):
                     self.assertIn("event(s) pulled", r.stderr)
             finally:
                 wp("option", "update", "permalink_structure", "/%postname%/")
+                wp("rewrite", "flush")
                 wp("option", "delete", "test_blank_line", check=False)
                 wp("option", "delete", "test_early_rest", check=False)
             lines = [json.loads(line) for line in (d / "out.ndjson").read_text().splitlines()]

@@ -9,11 +9,10 @@
 if ( isset( $_SERVER['HTTP_X_TEST_IP'] ) ) {
 	$_SERVER['REMOTE_ADDR'] = $_SERVER['HTTP_X_TEST_IP'];
 }
-// Replaces the public lists with local files: the tests never call the real servers.
+// Replaces the public list with a local file: the tests never call the real server.
 add_filter( 'pre_http_request', function ( $previous, $args, $url ) {
-	$hosts = array( 'ipsum.txt' => 'raw.githubusercontent.com', 'drop_v4.json' => 'www.spamhaus.org', 'drop_v6.json' => 'www.spamhaus.org' );
-	$name  = basename( $url );
-	if ( ( $hosts[ $name ] ?? '' ) !== parse_url( $url, PHP_URL_HOST ) ) {
+	$name = basename( $url );
+	if ( 'ipsum.txt' !== $name || 'raw.githubusercontent.com' !== parse_url( $url, PHP_URL_HOST ) ) {
 		return $previous;
 	}
 	$folder = WP_CONTENT_DIR . '/test-lists/';
@@ -77,6 +76,15 @@ add_action( 'init', function () {
 	if ( isset( $_GET['test_exception'] ) ) {
 		throw new DomainException( 'secret-message jane.doe@example.com' );
 	}
+	if ( isset( $_GET['test_previous'] ) ) {
+		throw new RuntimeException( 'secret-message', 0, new DomainException( 'secret-message' ) );
+	}
+	if ( isset( $_GET['test_generated_file'] ) ) {
+		$file = __DIR__ . '/' . $_GET['test_generated_file'] . '/jane-doe.php'; // Some plugins name a generated file after a visitor.
+		wp_mkdir_p( dirname( $file ) );
+		file_put_contents( $file, '<?php throw new LogicException();' );
+		require $file;
+	}
 	if ( isset( $_GET['test_missing_function'] ) ) {
 		test_absent_function_secret_message();
 	}
@@ -110,6 +118,7 @@ add_action( 'rest_api_init', function () {
 	$closed = array( 'callback' => fn() => array(), 'permission_callback' => '__return_false' );
 	register_rest_route( 'neighbour/v1', '/item/(?P<id>[\d]+)/(?P<name>(?:a|b)[^/]*)', $open );
 	register_rest_route( 'neighbour/v1', '/hook/9f8e7d6c5b4a39281706abcdef', $open );
+	register_rest_route( 'neighbour/v1', '/optional/9f8e7d6c5b4a39281706abcdef(?:/(?P<id>\d+))?', $open );
 	register_rest_route( 'hook-9f8e7d6c5b/v1', '/jane-doe', $open );
 	register_rest_route( 'neighbour/v1', '/closed/(?P<id>\d+)', $closed );
 	register_rest_route( 'wp/v2', '/clients/jane-doe', $open );
@@ -118,5 +127,12 @@ add_action( 'rest_api_init', function () {
 		'callback'            => fn() => rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/types' ) ),
 		'permission_callback' => '__return_true',
 	) );
+} );
+// Like some plugins: leaves for its own page while it is being deactivated.
+register_deactivation_hook( __FILE__, function () {
+	if ( get_option( 'test_redirect' ) ) {
+		wp_redirect( admin_url( 'index.php' ) );
+		exit;
+	}
 } );
 add_action( 'wp_ajax_nopriv_test', fn() => wp_send_json_success() );

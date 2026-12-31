@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs every test on a new WordPress, then removes everything it created. Needs Docker, Python 3.12+, rsync and zip.
+# Runs every test on a new WordPress, then removes everything it created. Needs Docker, Python 3.12+, Git, rsync and zip.
 #   tests/run.sh                                    WordPress 7.2, PHP 8.3, MariaDB
 #   WP_IMAGE=6.5-php8.1-apache tests/run.sh         another tag of the "wordpress" image
 #   DB_IMAGE=mysql:8.4 tests/run.sh                 another database
