@@ -473,9 +473,18 @@ def read_lines(path, position, use=lambda line: None):
     return position
 
 
+def is_there(path):
+    """Like path.exists(), which hides a closed folder since Python 3.14."""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def format_of(path):
     """Format of the first line that has one, or None."""
-    if path.exists():
+    if path.is_file():
         with path.open("rb") as f:
             for line in f:
                 for form, start in START_OF_LINE.items():
@@ -495,22 +504,31 @@ def recover_output(a, state):
             state.update(last)
 
     # Only the file that the state describes says where the last pull stopped: another one may hold older events.
-    output = pathlib.Path(os.path.abspath(a.output))
+    before = state["stream"], state["cursor"]
+    output = a.output.absolute()  # Keeps "..", which may follow a link.
     previous = pathlib.Path(state["output"] or output)  # Version 0.1.0 did not write the path.
-    if previous.name == output.name and not previous.exists():
-        previous = output  # Its folder was renamed.
-    if previous == output or previous.is_file():
-        state["output_size"] = read_lines(previous, state["output_size"], use)
-    state["output"] = str(previous)
+    try:
+        there = is_there(previous)
+        if previous.name == output.name and not there:
+            previous = output  # Its folder was renamed.
+        if previous == output or (there and previous.is_file()):
+            state["output_size"] = read_lines(previous, state["output_size"], use)
+    except (OSError, ValueError):
+        if previous == output:
+            raise
+        say(f"cannot read the last output, some events may be written again: {previous}")
     found = format_of(output)
-    if found not in (None, a.format):
-        write_state(a.state, state)  # Whoever chooses a new file then goes on from here.
-        raise Failure(f"{a.output}: this file holds the other format: add --format {found}, or choose a new file")
-    if previous != output:
-        state.update(output=str(output), output_size=read_lines(output, 0))
-        write_state(a.state, state)  # Before the first line, so that a stop just after it is seen.
-    if output.exists():
+    wrong = found not in (None, a.format)
+    switched = not wrong and previous != output
+    if switched:
+        previous, state["output_size"] = output, read_lines(output, 0)
+    state["output"] = str(previous)
+    if not wrong and output.is_file():
         os.truncate(output, state["output_size"])  # A cut line: it will be asked for again.
+    if wrong or switched or before != (state["stream"], state["cursor"]):
+        write_state(a.state, state)  # Before the first line: another file, or a rotation, would hide what was just read.
+    if wrong:
+        raise Failure(f"{a.output}: this file holds the other format: add --format {found}, or choose a new file")
 
 
 def write_events(a, events, state):
