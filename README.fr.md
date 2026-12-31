@@ -30,23 +30,38 @@ Quelques noms choisis par vous ou vos développeurs peuvent apparaître :
 
 ## Installer
 
-Il faut WordPress 6.5 ou plus, PHP 8.1 ou plus en 64 bits, MySQL ou MariaDB, et HTTPS. Le multisite, SQLite et un `wp-content/db.php` qui
-remplace la classe de base de données ne sont pas pris en charge : l'extension refuse alors de démarrer et dit pourquoi. Le collecteur
-demande Python 3.12 ou plus, sous Linux ou macOS.
+Tout se fait dans l'administration de WordPress, avec un compte administrateur : ni ligne de commande, ni FTP.
 
-1. Sur votre machine, créez le jeton. Il y reste ; la commande affiche son **empreinte** :
+1. Téléchargez **[central-observability-connector.zip](https://github.com/jeremygachet/central-observability-connector/releases/latest/download/central-observability-connector.zip)**
+   sans le décompresser. Le bouton vert « Code > Download ZIP » de GitHub donne autre chose, le code source : WordPress ne peut pas
+   l'utiliser.
+2. Dans WordPress, ouvrez la page d'ajout du menu **Extensions**, puis cliquez sur **Téléverser une extension**.
+3. Choisissez le fichier zip, installez l'extension, puis activez-la.
+4. Ouvrez **Réglages > Observabilité**, ou cliquez sur « Réglages » sous le nom de l'extension dans la liste. L'extension enregistre
+   déjà ; cette page montre le nombre d'événements enregistrés.
+
+**Pour mettre à jour,** faites de même avec le nouveau zip et choisissez de remplacer la version actuelle par celle téléversée. Les
+réglages et les mesures sont conservés.
+
+Il faut WordPress 6.5 ou plus, PHP 8.1 ou plus en 64 bits, MySQL ou MariaDB, et HTTPS. Le multisite, SQLite et un `wp-content/db.php` qui
+remplace la classe de base de données ne sont pas pris en charge : l'extension refuse alors de démarrer et dit pourquoi.
+
+## Relier votre supervision
+
+Cette partie se passe sur la machine de supervision, pas sur le site. Le collecteur demande Python 3.12 ou plus, sous Linux ou macOS :
+prenez [`collector/collector.py`](collector/collector.py) dans ce dépôt.
+
+1. Créez le jeton. Il reste sur cette machine ; la commande affiche son **empreinte** :
 
    ```sh
-   python3 collector/collector.py --new-token exemple.token
+   python3 collector.py --new-token exemple.token
    ```
 
-2. Dans WordPress, installez `central-observability-connector.zip`, pris dans les
-   [versions publiées](https://github.com/jeremygachet/central-observability-connector/releases), puis activez l'extension.
-3. Dans Réglages > Observabilité, collez l'empreinte et enregistrez.
-4. Lancez le collecteur, qui relève les mesures chaque minute :
+2. Dans WordPress, dans Réglages > Observabilité, collez l'empreinte et enregistrez.
+3. Lancez le collecteur, qui relève les mesures chaque minute :
 
    ```sh
-   python3 collector/collector.py --url https://example.com --site example.com \
+   python3 collector.py --url https://example.com --site example.com \
      --token exemple.token --state exemple.state --output exemple.ndjson
    ```
 

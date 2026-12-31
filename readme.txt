@@ -37,12 +37,24 @@ The collector, the event format and the source code are on [GitHub](https://gith
 
 == Installation ==
 
-1. Install and activate the plugin.
-2. On your machine, download `collector/collector.py` from the GitHub repository and run `python3 collector.py --new-token example.token`. It prints a fingerprint of 64 characters.
-3. In Settings > Observability, paste the fingerprint and save.
-4. Run `python3 collector.py --url https://example.com --site example.com --token example.token --state example.state --output example.ndjson`.
+Everything happens in the WordPress administration, as an administrator: no command line, no FTP.
+
+1. Download [central-observability-connector.zip](https://github.com/jeremygachet/central-observability-connector/releases/latest/download/central-observability-connector.zip) and do not unzip it. The green "Code > Download ZIP" button of GitHub gives the source code, which WordPress cannot use.
+2. In WordPress, open Plugins > Add Plugin ("Add New Plugin" in older versions) and click "Upload Plugin".
+3. Choose the zip, click "Install Now", then "Activate Plugin".
+4. Open Settings > Observability.
+
+To update, do the same with the new zip and choose "Replace current with uploaded". Settings and measurements are kept.
 
 The site must use HTTPS. Multisite, SQLite, 32-bit PHP and plugins that replace the database class (HyperDB, LudicrousDB) are not supported: the plugin then refuses to start and says why.
+
+= Connect your monitoring =
+
+This part happens on your monitoring machine, not on the site. It needs Python 3.12 or later on Linux or macOS.
+
+1. Download `collector/collector.py` from the GitHub repository and run `python3 collector.py --new-token example.token`. It prints a fingerprint of 64 characters.
+2. In WordPress, in Settings > Observability, paste the fingerprint and save.
+3. Run `python3 collector.py --url https://example.com --site example.com --token example.token --state example.state --output example.ndjson`.
 
 == External services ==
 

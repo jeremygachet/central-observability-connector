@@ -37,23 +37,37 @@ Some names chosen by you or your developers can appear:
 
 ## Install
 
+Everything happens in the WordPress administration, as an administrator: no command line, no FTP.
+
+1. Download **[central-observability-connector.zip](https://github.com/jeremygachet/central-observability-connector/releases/latest/download/central-observability-connector.zip)**
+   and do not unzip it. The green "Code > Download ZIP" button of GitHub gives something else, the source code: WordPress cannot use it.
+2. In WordPress, open **Plugins > Add Plugin** ("Add New Plugin" in older versions) and click **Upload Plugin**.
+3. Choose the zip, click **Install Now**, then **Activate Plugin**.
+4. Open **Settings > Observability**, or click "Settings" under the name of the plugin in the list. The plugin already records; this page
+   shows how many events are stored.
+
+**To update,** do the same with the new zip and choose **Replace current with uploaded**. Settings and measurements are kept.
+
 Requirements: WordPress 6.5 or later, 64-bit PHP 8.1 or later, MySQL or MariaDB, HTTPS. Not supported: multisite, SQLite, and a
 `wp-content/db.php` that replaces the database class (HyperDB, LudicrousDB; the one of Query Monitor is fine). The plugin then refuses to
-start, and says why. The collector needs Python 3.12 or later on Linux or macOS, and nothing else.
+start, and says why.
 
-1. Create the token on your machine. It stays there; the command prints its **fingerprint**:
+## Connect your monitoring
+
+This part happens on your monitoring machine, not on the site. The collector needs Python 3.12 or later on Linux or macOS, and nothing
+else: take [`collector/collector.py`](collector/collector.py) from this repository.
+
+1. Create the token. It stays on this machine; the command prints its **fingerprint**:
 
    ```sh
-   python3 collector/collector.py --new-token example.token
+   python3 collector.py --new-token example.token
    ```
 
-2. In WordPress, install `central-observability-connector.zip` from the [releases](https://github.com/jeremygachet/central-observability-connector/releases)
-   (Plugins > Add New > Upload Plugin) and activate it.
-3. In Settings > Observability, paste the fingerprint and save.
-4. Start the collector. It pulls every minute:
+2. In WordPress, in Settings > Observability, paste the fingerprint and save.
+3. Start the collector. It pulls every minute:
 
    ```sh
-   python3 collector/collector.py --url https://example.com --site example.com \
+   python3 collector.py --url https://example.com --site example.com \
      --token example.token --state example.state --output example.ndjson
    ```
 
@@ -66,7 +80,7 @@ file refuses to start. A container limited to 64 MB of memory is enough.
 daily limit. The two output files stay under about 100 MB, but events are lost if your monitoring tool does not read a file before the
 next one replaces it, and what it has read is stored on its side: set a quota or an alert there.
 
-To change the token, repeat steps 1 and 3 with a new file. To close access, use the "Revoke access" button.
+To change the token, repeat steps 1 and 2 with a new file, then restart the collector with it. To close access, use the "Revoke access" button.
 
 ### Collector options
 
