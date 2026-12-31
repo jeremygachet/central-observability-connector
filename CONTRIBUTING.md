@@ -1,0 +1,51 @@
+# Contributing
+
+Bug reports and pull requests are welcome. For a large change, please open an issue first.
+
+## Rules
+
+- Code, comments, messages and commits are in English. French is an extra: `README.fr.md` and the translation in `languages/`.
+- Write the test first, and see it fail.
+- **Never record a personal value.** Any new field needs a line in [docs/event-format.md](docs/event-format.md), a check in
+  `collector/collector.py`, and must pass the `Privacy` tests.
+- No dependency at run time, neither for the plugin nor for the collector.
+- Do not copy detection rules from another project: describe the attack from a public source, and add it to
+  [docs/credits.md](docs/credits.md).
+
+## Tests
+
+You need Docker, Python 3.12 or later, `rsync` and `zip`.
+
+```sh
+python3 -m unittest discover -s tests -p test_collector.py   # collector alone, 30 seconds
+tests/run.sh                                                 # everything, on a disposable WordPress
+WP_IMAGE=6.5-php8.1-apache tests/run.sh                      # another WordPress and PHP
+DB_IMAGE=mysql:8.4 tests/run.sh                              # another database
+MEASURE=1 tests/run.sh                                       # also measures the cost per page
+```
+
+Static checks, with [Composer](https://getcomposer.org/) and [Ruff](https://docs.astral.sh/ruff/):
+
+```sh
+composer install
+composer lint      # WordPress coding standards and PHP compatibility
+composer analyse   # PHPStan
+ruff check .
+```
+
+The CI also runs [Plugin Check](https://wordpress.org/plugins/plugin-check/).
+
+## Translations
+
+After changing a text, with [WP-CLI](https://wp-cli.org/):
+
+```sh
+bin/translations.sh
+```
+
+Then complete `languages/central-observability-connector-fr_FR.po` and run it again.
+
+## Release
+
+1. Change the version in `central-observability-connector.php` (twice), `readme.txt` and `CHANGELOG.md`. A test compares them.
+2. Push a tag `v<version>`. The workflow builds the zip and its checksum, and creates a draft release.

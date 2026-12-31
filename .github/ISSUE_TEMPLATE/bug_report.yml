@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a security problem, use **Security > Report a vulnerability** instead.
+        Do not paste a token, a visitor's data or the address of a private site.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: how
+    attributes:
+      label: How to reproduce it
+    validations: { required: true }
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Plugin, WordPress, PHP, MySQL or MariaDB, Python
+    validations: { required: true }
+  - type: textarea
+    id: messages
+    attributes:
+      label: Messages of the collector or of the settings page
+      render: text
