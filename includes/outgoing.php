@@ -153,7 +153,7 @@ function outgoing_host( string $host ): ?string {
 /**
  * Whether the visitor sent this host (pingback, preview of a link): it may then say something about them.
  * A search of the full name, of the name without its first label, and of each label before the last two ("jane-doe.myshopify.com" is
- * often built from "jane-doe"), in the address, the parameters, the headers and the body.
+ * often built from "jane-doe", "Jane Doe" or "Jané_Doe"), in the address, the parameters, the headers and the body.
  * In doubt, the answer is yes.
  *
  * @param string $host Host in lower case.
@@ -186,21 +186,31 @@ function host_sent_by_visitor( string $host, string $own ): bool {
 	if ( strlen( $body ) > MAX_EXAMINED_BODY || strlen( $text ) > MAX_EXAMINED_BYTES ) {
 		return true;
 	}
-	$pattern = fn( string ...$names ): string => '/(?<![a-z0-9_-])(?:' . implode( '|', array_map( 'preg_quote', $names ) ) . ')(?![a-z0-9_-])/';
+	$pattern = fn( string $name ): string => '/(?<![a-z0-9_-])(?:' . $name . ')(?![a-z0-9_-])/';
 	$labels  = explode( '.', $host );
-	$parts   = array_filter( array_diff( array_slice( $labels, 0, -2 ), ORDINARY_LABELS ), fn( $label ) => strlen( $label ) > 1 );
+	$parts   = preg_grep( '/[a-z0-9].*[a-z0-9]/', array_diff( array_slice( $labels, 0, -2 ), ORDINARY_LABELS ) );
+	// Between two words of a label, anything that is neither a letter nor a digit may have been sent.
+	$parts = preg_replace( '/(?<=[a-z0-9])[_-]+(?=[a-z0-9])/', '[^a-z0-9]++', $parts );
 	if ( count( $labels ) > 2 ) {
-		$parts[] = explode( '.', $host, 2 )[1];
+		$parts[] = preg_quote( explode( '.', $host, 2 )[1], '/' );
 	}
 	for ( $decoded = 0; $decoded < 4; $decoded++ ) {
-		$plain = strtolower( $text );
-		if ( 0 !== preg_match( $pattern( $host ), $plain ) ) {
+		// Accents written as separate characters go first: they would look like a space between two words.
+		$bare = preg_replace( '/\xCC[\x80-\xBF]|\xCD[\x80-\xAF]/', '', $text );
+		if ( null === $bare ) {
 			return true;
 		}
-		// Every visitor sends the name of the site, which would hide each of its neighbours: "api.example.com" for "www.example.com".
-		$others = ! $parts ? '' : preg_replace( '/(?<![a-z0-9_.-])' . preg_quote( $own, '/' ) . '(?![a-z0-9_.-])/', '', $plain );
-		if ( $parts && ( null === $others || 0 !== preg_match( $pattern( ...array_values( $parts ) ), $others ) ) ) {
-			return true;
+		$bare = remove_accents( $bare, 'en_US' );
+		foreach ( $bare === $text ? array( $text ) : array( $text, $bare ) as $form ) {
+			$form = strtolower( $form );
+			if ( 0 !== preg_match( $pattern( preg_quote( $host, '/' ) ), $form ) ) {
+				return true;
+			}
+			// Every visitor sends the name of the site, which would hide each of its neighbours: "api.example.com" for "www.example.com".
+			$form = ! $parts ? '' : preg_replace( '/(?<![a-z0-9_.-])' . preg_quote( $own, '/' ) . '(?![a-z0-9_.-])/', '', $form );
+			if ( $parts && ( null === $form || 0 !== preg_match( $pattern( implode( '|', $parts ) ), $form ) ) ) {
+				return true;
+			}
 		}
 		// The same letter can be written %61, &#97; or \u0061, and these forms can be nested.
 		$text = html_entity_decode( rawurldecode( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );

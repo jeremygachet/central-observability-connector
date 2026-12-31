@@ -38,9 +38,9 @@ const STATIC_SEGMENTS = array(
 const FIXED_SENTENCES = '/^(?:Allowed memory size of \d{1,15} bytes exhausted \(tried to allocate \d{1,15} bytes\)|Maximum execution time of \d{1,6} seconds? exceeded)$/D';
 
 // Values of $_SERVER that say something about the visitor, along with visitor_headers().
-const VISITOR_VALUES = array( 'REMOTE_ADDR', 'REMOTE_USER', 'PHP_AUTH_USER', 'PHP_AUTH_PW' );
+const VISITOR_VALUES = array( 'REMOTE_ADDR', 'REMOTE_USER', 'REDIRECT_REMOTE_USER', 'SSL_CLIENT_S_DN_CN', 'PHP_AUTH_USER', 'PHP_AUTH_PW' );
 // Headers that every browser or proxy sends, with ordinary words that would be hidden everywhere.
-const ORDINARY_HEADERS = '/^HTTP_(?:(?:ACCEPT|CONTENT_|IF_|SEC_|UPGRADE).*|CACHE_CONTROL|CONNECTION|DNT|EXPECT|KEEP_ALIVE|PRAGMA|PRIORITY|RANGE|SAVE_DATA|TE|(?:X_|FRONT_END_)?HTTPS|X_FORWARDED_(?:PORT|PROTO|SCHEME|SSL))$/D';
+const ORDINARY_HEADERS = '/^HTTP_(?:(?:ACCEPT|CONTENT_(?!DISPOSITION$)|IF_|SEC_|UPGRADE).*|CACHE_CONTROL|CONNECTION|DNT|EXPECT|KEEP_ALIVE|PRAGMA|PRIORITY|RANGE|SAVE_DATA|TE|(?:X_|FRONT_END_)?HTTPS|X_FORWARDED_(?:PORT|PROTO|SCHEME|SSL))$/D';
 const MAX_USERS        = 20;
 
 /**

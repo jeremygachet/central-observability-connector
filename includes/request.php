@@ -58,8 +58,8 @@ function count_mail_failure( $error = null ): void {
 
 /**
  * Whether a text repeats a name or a domain of the e-mail outside an address: mail servers answer "user jane.doe unknown", which
- * has no recognisable shape. WordPress only gives the recipients: the sender, the copies and the reply address are read from its
- * mailer. All of them are only compared, never recorded. In doubt, the answer is yes.
+ * has no recognisable shape. WordPress only gives the recipients: the sender, the copies, the reply address and the login of the
+ * mail server are read from its mailer. All of them are only compared, never recorded. In doubt, the answer is yes.
  *
  * @param string $text       Text of the error.
  * @param mixed  $recipients One address or several, as "Jane Doe <jane.doe@example.com>".
@@ -83,7 +83,7 @@ function names_a_correspondent( string $text, $recipients ): bool {
 		// Addresses go first: they are always masked. Same limits of a word as in shape_spans().
 		$text  = fold( ' ' . replace_or_fail( '/[^\s<>(),@]*+@[^\s<>(),]++/u', ' ', $text ) );
 		$words = folded_words( $text );
-		foreach ( array_filter( array_merge( $recipients, array( $mailer->From, $mailer->FromName, $mailer->Sender ), ...$used ) ) as $name ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- names chosen by PHPMailer.
+		foreach ( array_filter( array_merge( $recipients, array( $mailer->From, $mailer->FromName, $mailer->Sender, $mailer->Username ), ...$used ) ) as $name ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- names chosen by PHPMailer.
 			foreach ( matches_or_fail( '/@([^\s<>@]++)/u', $name ) as $m ) {
 				if ( found_or_fail( '/(?<![\p{L}\p{N}])' . preg_quote( fold( $m[1][0] ), '/' ) . '(?![\p{L}\p{N}])/u', $text ) ) {
 					return true;
