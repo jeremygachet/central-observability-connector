@@ -118,7 +118,12 @@ function pull_status( string $stream ): array {
 /** Highest number already deleted. */
 function last_deleted_id(): int {
 	global $wpdb;
-	return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COALESCE(MIN(id), 1) FROM %i', table() ) ) - 1;
+	$first = $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(id) FROM %i', table() ) );
+	if ( null === $first ) { // Empty: the next number is only given by the definition of the table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange -- reads the definition, changes nothing.
+		$first = preg_match( '/ AUTO_INCREMENT=(\d+)/', (string) $wpdb->get_var( $wpdb->prepare( 'SHOW CREATE TABLE %i', table() ), 1 ), $m ) ? $m[1] : 1;
+	}
+	return (int) $first - 1;
 }
 
 /**
@@ -180,14 +185,12 @@ function starting_point( \WP_REST_Request $request ): ?array {
 		if ( '' === $stream ) {
 			return null;
 		}
-		$same              = false;
-		$status            = pull_status( $stream );
-		$status['counted'] = last_deleted_id(); // What was received before is unknown: nothing is counted as lost.
+		$same = false;
 	}
 	return array(
 		'after'      => $same ? $after : 0,
 		'checkpoint' => $same ? $checkpoint : 0,
-		'status'     => $status ?? pull_status( $stream ),
+		'status'     => pull_status( $stream ),
 	);
 }
 

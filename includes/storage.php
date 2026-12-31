@@ -77,22 +77,13 @@ function empty_buffer(): bool {
 	if ( ! table_exists( table() ) ) {
 		return true;
 	}
-	$last = 0;
 	if ( false === $wpdb->query( $wpdb->prepare( 'TRUNCATE TABLE %i', table() ) ) ) {
-		// TRUNCATE needs the DROP privilege, which some hosts do not grant. After DELETE, numbering does not restart.
-		if ( last_query_hit_a_lock() ) {
-			return false;
-		}
-		$last = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', table() ) );
-		if ( false === $wpdb->query( $wpdb->prepare( 'DELETE FROM %i', table() ) ) ) {
+		// TRUNCATE needs the DROP privilege, which some hosts do not grant.
+		if ( last_query_hit_a_lock() || false === $wpdb->query( $wpdb->prepare( 'DELETE FROM %i', table() ) ) ) {
 			return false;
 		}
 	}
-	$stream = new_stream();
-	if ( $last && '' !== $stream ) {
-		// Otherwise the numbers already used would be taken for lost events.
-		update_option( 'centobs_last_pull', array( 'counted' => $last ) + pull_status( $stream ), false );
-	}
+	new_stream();
 	return true;
 }
 
@@ -122,10 +113,18 @@ function empty_tables_without_guard( int $before_ms ): bool {
 /**
  * Names the current series of numbers. The name changes when numbering restarts (new installation, restored backup),
  * which tells the collector to read everything again. Empty if it could not be saved.
+ * What an existing table already lost belongs to the previous series: it is not to be counted as lost again.
  */
 function new_stream(): string {
 	$stream = bin2hex( random_bytes( 8 ) );
-	return update_option( 'centobs_stream', $stream, false ) ? $stream : '';
+	if ( ! update_option( 'centobs_stream', $stream, false ) ) {
+		return '';
+	}
+	$deleted = last_deleted_id();
+	if ( $deleted > 0 ) {
+		update_option( 'centobs_last_pull', array( 'counted' => $deleted ) + pull_status( $stream ), false );
+	}
+	return $stream;
 }
 
 /**

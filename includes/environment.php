@@ -96,7 +96,8 @@ function activate(): void {
 
 /**
  * A deactivated plugin can no longer delete old rows, so the table is emptied now. Settings stay until the plugin is
- * deleted. If a lock outlasts every attempt, the administrator is told and the table is emptied at the next activation.
+ * deleted. If a lock outlasts every attempt, the administrator is told and the table is emptied at the next activation:
+ * without centobs_schema, check_schema() tries again until it works.
  */
 function deactivate(): void {
 	Request_State::$stopped = true;
@@ -110,6 +111,9 @@ function deactivate(): void {
 			$emptied = (bool) with_short_waits( __NAMESPACE__ . '\\empty_buffer' );
 		}
 		with_short_waits( fn() => update_option( 'centobs_purge_pending', $emptied ? '0' : '1', false ) );
+		if ( ! $emptied ) {
+			delete_option( 'centobs_schema' );
+		}
 	}
 	if ( ! $emptied ) {
 		warn_about_remaining_rows();
@@ -156,7 +160,10 @@ function install_schema(): bool {
 	if ( ! table_is_sound() ) {
 		return false;
 	}
-	if ( '1' === get_option( 'centobs_purge_pending' ) && empty_buffer() ) {
+	if ( '1' === get_option( 'centobs_purge_pending' ) ) {
+		if ( ! empty_buffer() ) {
+			return false;
+		}
 		delete_option( 'centobs_purge_pending' );
 	}
 	if ( $is_new || ! get_option( 'centobs_stream' ) ) {
