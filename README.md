@@ -14,7 +14,8 @@ Brings a WordPress site into your central monitoring when you cannot install an 
 
 - **The plugin** measures each request and keeps the result in a table of the site.
 - **`collector/collector.py`** pulls the measurements. The site never connects to your machine, which needs no open port.
-- **The output** is plain JSON lines ([event format](docs/event-format.md)). [Elasticsearch](docs/elasticsearch.md) is one example.
+- **The output** is plain JSON lines ([event format](docs/event-format.md)). [Elasticsearch](docs/elasticsearch.md) is one
+  example; see also [Logstash, Vector, Fluent Bit, Grafana Alloy, curl](docs/other-tools.md), with or without the collector.
 
 ## What it records, and what it does not
 
@@ -164,7 +165,7 @@ administrator looking at a page. The logs of the web server, if your host provid
 
 ## More
 
-[Event format](docs/event-format.md) · [Elasticsearch example](docs/elasticsearch.md) · [Sources and credits](docs/credits.md) ·
+[Event format](docs/event-format.md) · [Elasticsearch example](docs/elasticsearch.md) · [Other tools](docs/other-tools.md) · [Sources and credits](docs/credits.md) ·
 [WordPress.org review](docs/wordpress-org-review.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
 Licence: [GPL-2.0-or-later](LICENSE). Elasticsearch is a trademark of Elasticsearch B.V. This project is not affiliated with or endorsed

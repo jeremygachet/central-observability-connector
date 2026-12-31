@@ -10,7 +10,7 @@ instead of counted twice:
 filebeat.inputs:
   - type: filestream
     id: wordpress-events
-    paths: [/var/lib/centobs/*.ndjson]
+    paths: [/var/lib/centobs/*.ndjson, /var/lib/centobs/*.ndjson.1]
     parsers:
       - ndjson: { target: "", overwrite_keys: true, add_error_key: true }
 processors:
