@@ -279,14 +279,16 @@ class Pull(Base):
 
     def test_strange_lines_in_the_output(self):
         self.pull()
-        good = self.output.read_text()
+        good, state = self.output.read_text(), self.state.read_text()
         record = '{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"timeUnixNano":"%s","attributes":[%s]}]}]}]}'
         uid = '{"key":"log.record.uid","value":{"stringValue":%s}}'
         for line in ("[]", "5", "null", '{"resourceLogs":[]}', '{"resourceLogs":5}', record % (1, ""), record % (1, uid % 5), record % (1, uid % '"a-9"'),
                      record % ("x", uid % f'"example.com/{STREAM}-9"'), record % (1, uid % '"example.com/x-9"'),
+                     (record % (1, uid % f'"example.com/{STREAM}-9"')).replace('"1"', "1e999"),
                      '{"event_id":5,"site":"example.com"}', '{"event_id":"x-9","site":"example.com","@timestamp":"2026-01-31T12:34:56.789Z"}'):
             with self.subTest(line):
                 self.output.write_text(good + line + "\n")
+                self.state.write_text(state)  # Which says that this line was not read yet.
                 self.assertEqual(self.pull(), 0)
                 self.assertEqual(self.output.read_text(), good + line + "\n")
                 self.assertEqual(json.loads(self.state.read_text())["cursor"], 7)
@@ -304,6 +306,101 @@ class Pull(Base):
         self.output = self.dir / "new"
         self.assertEqual(self.pull("--format", other), 0)
         self.assertEqual(self.ids(), [8])
+
+    def test_other_format_after_blank_or_foreign_lines(self):
+        other = {"otlp": "flat", "flat": "otlp"}[self.format]
+        for start in ("\n", " \n\n", "a note\n", "  "):
+            with self.subTest(start):
+                self.output.write_text(start + self.line(event(1)))
+                self.assertEqual(self.pull("--format", other), 1)
+                self.assertIn("the other format", self.err.getvalue())
+                self.state.unlink()
+
+    def crash(self):
+        """Stops after the first page is written, before the state is."""
+        def stop(*a, write=collector.write_events):
+            write(*a)
+            raise KeyboardInterrupt
+        with mock.patch.object(collector, "write_events", stop), self.assertRaises(KeyboardInterrupt):
+            self.pull()
+
+    def saved(self, **changes):
+        state = {**json.loads(self.state.read_text()), **changes}
+        self.state.write_text(json.dumps({k: v for k, v in state.items() if v is not None}))
+
+    def test_other_format_after_a_crash(self):
+        # The lines written after the last state must count, whether the state comes from 0.1.0 (no path), is missing, or knows the file.
+        other = {"otlp": "flat", "flat": "otlp"}[self.format]
+        for name in ("0.1.0", "missing", "same version"):
+            with self.subTest(name):
+                self.output = self.dir / f"first {name}"
+                self.state.unlink(missing_ok=True)
+                self.site.events = [event(1)]
+                if name != "missing":
+                    self.pull()
+                if name == "0.1.0":
+                    self.saved(output=None)
+                self.site.events = [event(n) for n in range(1, 8)]
+                self.crash()
+                with self.output.open("a") as f:
+                    f.write(self.line(event(9))[:50])
+                written = self.output.read_bytes()
+                self.assertEqual(self.pull("--format", other), 1)
+                self.assertEqual(self.output.read_bytes(), written)
+                first = [n for n in range(1, 8) if f"{STREAM}-{n}\"" in self.output.read_text()]
+                self.assertGreaterEqual(len(first), 3)
+                self.output = self.dir / f"second {name}"
+                self.assertEqual(self.pull("--format", other), 0)
+                self.assertEqual(first + self.ids(), [1, 2, 3, 4, 5, 6, 7])
+
+    def test_new_file_after_a_crash(self):
+        self.site.events = [event(1)]
+        self.pull()
+        self.site.events = [event(n) for n in range(1, 8)]
+        self.crash()
+        first, self.output = self.ids(), self.dir / "second"
+        self.assertEqual(self.pull(), 0)
+        self.assertEqual(first + self.ids(), [1, 2, 3, 4, 5, 6, 7])
+
+    def test_back_to_an_older_file(self):
+        first, second = self.output, self.dir / "second"
+        other = {"otlp": "flat", "flat": "otlp"}[self.format]
+        self.pull()
+        self.site.events = [event(n) for n in range(1, 13)]
+        self.output = second
+        self.assertEqual(self.pull("--format", other), 0)
+        self.assertEqual(self.ids(), [8, 9, 10, 11, 12])
+        for end in (self.line(event(13))[:50], ""):  # Also with a cut line at the end of the older file.
+            with self.subTest(end):
+                self.site.events.append(event(len(self.site.events) + 1))
+                self.output = first
+                with first.open("a") as f:
+                    f.write(end)
+                self.crash()  # The state must name this file before the first line is written in it.
+                self.assertEqual(self.pull(), 0)
+                self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7, *range(13, len(self.site.events) + 1)])
+
+    def test_renamed_folder(self):
+        folder = self.dir / "old"
+        folder.mkdir()
+        self.output = folder / "out"
+        self.site.events = [event(1)]
+        self.pull()
+        self.site.events = [event(n) for n in range(1, 8)]
+        self.crash()
+        with self.output.open("a") as f:
+            f.write(self.line(event(9))[:50])
+        self.output = folder.rename(self.dir / "new") / "out"
+        self.assertEqual(self.pull(), 0)
+        self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7])
+
+    def test_strange_path_in_the_state(self):
+        self.pull()
+        for path in (5, ["a"], "", "a\0b", "/absent/file", str(self.dir)):
+            with self.subTest(path):
+                self.saved(output=path)
+                self.assertEqual(self.pull(), 0, self.err.getvalue())
+                self.assertEqual(self.ids(), [1, 2, 3, 4, 5, 6, 7])
 
 
 class PullOtlp(Pull):
@@ -350,6 +447,7 @@ class Otlp(unittest.TestCase):
         found = self.attributes(duration_ms=12, db_ms=0, memory_peak_mb=8, http_calls_ms=12.3)
         self.assertEqual([repr(found[f"centobs.{n}"]) for n in ("request.duration", "db.duration", "php.memory.peak", "outgoing.duration")],
                          ["0.012", "0.0", "'8388608'", "0.0123"])
+        self.assertEqual(self.attributes(memory_peak_mb=8.1)["centobs.php.memory.peak"], "8493466")  # 8493465.6
 
     def test_values_left_out(self):
         found = self.attributes(method="CLI", status=0)
@@ -359,7 +457,7 @@ class Otlp(unittest.TestCase):
         self.assertEqual({"process.runtime.name", "process.runtime.version", "centobs.theme.name"} & set(attributes(collector.to_otlp(state, "a", 1))), set())
 
     def test_http_route_only_for_a_complete_template(self):
-        for route, expected in {"rest:/wp/v2/posts/{id}": "/wp/v2/posts/{id}", "rest:/": "/", "rest:/shop/v3/{...}": None, "rest:/{redacted}/v1": None,
+        for route, expected in {"rest:/wp/v2/posts/{id}": "/wp/v2/posts/{id}", "rest:/": None, "rest:/shop/v3/{...}": None, "rest:/{redacted}/v1": None,
                                 "rest:unknown": None, "page:post": None}.items():
             with self.subTest(route):
                 found = self.attributes(route=route)
