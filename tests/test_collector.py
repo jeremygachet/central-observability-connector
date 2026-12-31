@@ -334,8 +334,10 @@ class NewEvents(Base):
     def test_text_chosen_outside_the_plugin(self):
         # A visitor may choose a host, and whoever adds a plugin its folder: a strange one must not hide the event.
         cases = {
-            "http_call_host": (["ip", "{request}", "localhost", "0x1.example", "api.0xg", "{redacted}.example.com", "xn--caf-dma.example", "a" * 63 + ".example"],
-                               ["203.0.113.7", "0xcb00714d", "203.0.0x71.0x4d", "a.0x", "Example.com", "a b.com", "example.com/path", "jane@example.com", "a" * 64, "a." * 130 + "com", 5]),
+            "http_call_host": (["ip", "{request}", "localhost", "0x1.example", "api.0xg", "{redacted}.example.com", "xn--caf-dma.example",
+                                "a" * 63 + ".example"],
+                               ["203.0.113.7", "0xcb00714d", "203.0.0x71.0x4d", "a.0x", "Example.com", "a b.com",
+                                "example.com/path", "jane@example.com", "a" * 64, "a." * 130 + "com", 5]),
             "cron_hook": (["shop_send/reminders.v2", "purge_{redacted}", "other"], ["a b", "jane@example.com", "a" * 81, "", None]),
         }
         for field, (good, bad) in cases.items():
