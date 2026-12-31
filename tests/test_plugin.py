@@ -1835,6 +1835,17 @@ class Schema(unittest.TestCase):
         self.assertEqual(recorded("/")[1]["route"], "front")
 
 
+class Messages(unittest.TestCase):
+    """The masking of error messages alone. Its own known limits are in message-cases.php."""
+
+    def test_masking_alone(self):
+        shell("cat > /tmp/message-cases.php", stdin=(HERE / "message-cases.php").read_text())
+        for jit in (0, 1):
+            out = compose("exec", "-T", "cli", "php", "-d", f"pcre.jit={jit}", "/tmp/message-cases.php",
+                          f"/var/www/html/wp-content/plugins/{SLUG}/includes/messages.php", check=False)
+            self.assertTrue(out.endswith("all good"), out[-1500:])
+
+
 class KnownLimits(unittest.TestCase):
     """Known cases where a request is not recorded (see the readme). The next one always is."""
 
@@ -1983,7 +1994,8 @@ class WithTheCollector(unittest.TestCase):
             (d / "token").write_text(token + "\n")
             (d / "token").chmod(0o600)
             command = [sys.executable, str(HERE.parent / "collector/collector.py"), "--url", URL, "--site", "example.com", "--allow-http",
-                       "--token", str(d / "token"), "--state", str(d / "state.json"), "--output", str(d / "out.ndjson"), "--limit", "5", "--once"]
+                       "--token", str(d / "token"), "--state", str(d / "state.json"), "--output", str(d / "out.ndjson"), "--limit", "5",
+                       "--once", "--format", "flat"]
             try:
                 for turn in range(3):
                     if turn == 2:
