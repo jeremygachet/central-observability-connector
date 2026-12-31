@@ -12,26 +12,35 @@ Records durations, errors and site state, without personal data by default, for 
 
 == Description ==
 
-Shared hosting rarely lets you install a monitoring agent. This plugin measures the site from the inside and keeps the measurements for about three days. A small Python script, run on your own machine, pulls them over HTTPS and writes plain JSON lines that any monitoring tool can read. The site never connects to your monitoring system.
+Shared hosting rarely lets you install a monitoring agent. This plugin measures the site from the inside and keeps the measurements for about three days. A small Python script, run on your own machine, pulls them over HTTPS and writes OpenTelemetry log records, or plain JSON lines, that your monitoring can read. The site never connects to your monitoring system.
 
 **What it records**
 
 * For each request handled by PHP: kind of page (such as `page:post`), method, status, duration, number of database queries, memory.
-* PHP fatal errors: type, exception class, line, and file, which includes the folder name of the plugin or theme. Never the message.
-* Number of failed logins, without the name that was tried.
-* Category of a well-known attack recognised in the address (such as `sql_injection`). Nothing is blocked.
+* What fails: PHP fatal errors (type, exception class, file, line, and the files and lines that led there), scheduled tasks that fail, number of e-mails that WordPress could not send.
+* What is slow: calls that the site makes to other servers, with the name of the server when a call fails or takes one second or more.
+* Security: number of failed logins, without the name that was tried, and category of a well-known attack recognised in the address (such as `sql_injection`). Nothing is blocked.
+* Changes: plugin or theme installed, updated, activated, deactivated or deleted, WordPress updated, file editor used, new administrator. Never who did it.
 * If you turn the list of malicious addresses on: the word `malicious` or `suspicious` when the address of the visitor is on it.
-* At most once an hour, during a pull: versions, folder name of the active theme, number of plugins, pending updates and late scheduled tasks, name of a page cache plugin.
+* At most once an hour, during a pull: versions, folder name of the active theme, number of plugins and administrators, pending updates and late scheduled tasks, name of a page cache plugin.
+
+**Three options, all off**
+
+They are off after an installation, and an update never turns them on.
+
+* Count PHP warnings: how many for each request, file and line of the first one.
+* Record the text of error messages: e-mail and IP addresses, links, file paths, quoted text, long codes and numbers, and what the visitor sent are masked first. This is not a guarantee: a message can still contain a name read from your database, such as "Customer Smith not found".
+* Record administrator logins: date and time, without the name.
 
 **What it never records**
 
-Page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token, submitted content, text of error messages. The address, the IP address and the browser name are compared in memory, then forgotten.
+Page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token, submitted content. The address, the IP address and the browser name are compared in memory, then forgotten. The text of error messages is not recorded either, unless you turn its option on. So the plugin works without personal data by default.
 
-Technical names chosen by your developers can appear: post types, namespaces of REST routes, theme and plugin folders, PHP files and exception classes.
+Technical names chosen by your developers can appear: post types, namespaces of REST routes, theme and plugin folders, PHP files, exception classes, scheduled tasks, and servers that your site calls.
 
 **What it cannot see**
 
-Pages served by a page cache, images and other files do not go through PHP: they are not recorded.
+Pages served by a page cache, images and other files do not go through PHP: they are not recorded. Nor are files changed by FTP or by a hacker.
 
 The collector, the event format and the source code are on [GitHub](https://github.com/jeremygachet/central-observability-connector). The collector needs Python 3.12 or later on Linux or macOS.
 
@@ -44,7 +53,7 @@ Everything happens in the WordPress administration, as an administrator: no comm
 3. Choose the zip, click "Install Now", then "Activate Plugin".
 4. Open Settings > Observability.
 
-To update, do the same with the new zip and choose "Replace current with uploaded". Settings and measurements are kept.
+To update, do the same with the new zip and choose "Replace current with uploaded". Settings and measurements are kept. If you use the collector, update it first: an older one throws away the events it does not know.
 
 The site must use HTTPS. Multisite, SQLite, 32-bit PHP and plugins that replace the database class (HyperDB, LudicrousDB) are not supported: the plugin then refuses to start and says why.
 
@@ -54,7 +63,9 @@ This part happens on your monitoring machine, not on the site. It needs Python 3
 
 1. Download `collector/collector.py` from the GitHub repository and run `python3 collector.py --new-token example.token`. It prints a fingerprint of 64 characters.
 2. In WordPress, in Settings > Observability, paste the fingerprint and save.
-3. Run `python3 collector.py --url https://example.com --site example.com --token example.token --state example.state --output example.ndjson`.
+3. Run `python3 collector.py --url https://example.com --site example.com --token example.token --state example.state --output example.jsonl`.
+
+The file holds [OpenTelemetry log records](https://github.com/jeremygachet/central-observability-connector/blob/main/docs/opentelemetry.md). Add `--format flat` for simple JSON lines.
 
 To use Logstash, Filebeat, Vector, Fluent Bit, Grafana Alloy or curl, see [Other tools](https://github.com/jeremygachet/central-observability-connector/blob/main/docs/other-tools.md).
 
@@ -88,6 +99,10 @@ If a proxy or CDN receives HTTPS and talks to the site in HTTP, WordPress does n
 
 `if ( 'https' === ( $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '' ) ) { $_SERVER['HTTPS'] = 'on'; }`
 
+= Can an error message reveal personal data? =
+
+Not by default: the text of messages is not recorded. If you turn the option on, what looks personal is masked first, but this cannot be guaranteed: a name or a postal address read from your database has no shape that can be recognised. Turn it on only if your privacy policy allows it. Unticking the box stops new messages; those already stored are deleted after about three days, and stay in your monitoring system as long as you decide.
+
 = How long are the measurements kept? =
 
 They are deleted at the first cleanup after 3 days. Cleanup runs at each pull, once a day by WP-Cron, and after one write in a hundred. A site without visits, pulls or WP-Cron keeps them longer. The very last row always stays until a newer one is written. The table also holds 50,000 rows at most, between two cleanups; change this with `define( 'CENTOBS_MAX_ROWS', 20000 );` in wp-config.php (200,000 at most).
@@ -106,5 +121,18 @@ The full model of a route is kept only for routes that WordPress itself declares
 
 == Changelog ==
 
+= 0.2.0 =
+**Update the collector first, then the plugin.** An older collector throws away the events it does not know, and they are lost.
+
+* The collector writes OpenTelemetry log records by default. Add `--format flat` to keep the lines of 0.1.0.
+* New: files and lines that led to a fatal error, scheduled tasks that fail, e-mails not sent, calls to other servers.
+* New: changes to plugins, themes and WordPress, use of the file editor, new administrators, number of administrators.
+* New options, all off: PHP warnings, text of error messages, administrator logins.
+
 = 0.1.0 =
 First public version.
+
+== Upgrade Notice ==
+
+= 0.2.0 =
+If you use the collector, update it before the plugin: an older one throws away the new events. The three new options are off.
