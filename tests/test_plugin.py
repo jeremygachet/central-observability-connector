@@ -706,7 +706,7 @@ class AdminLogins(unittest.TestCase):
         self.assertEqual(set_ip_list(), "ok")
         try:
             before = last_id()
-            self.assertEqual(visit("/wp-login.php", {"log": "test-admin", "pwd": test_password()}, {"X-Test-Ip": "45.10.0.3"})[0], 302)
+            self.assertEqual(Browser()("/wp-login.php", {"log": "test-admin", "pwd": test_password()}, {"X-Test-Ip": "45.10.0.3"})[0], 302)
             self.assertEqual([e["ip_reputation"] for e in events(before) if e["event_name"] == "admin_login"], ["suspicious"])
         finally:
             php("set_ip_list_enabled( false );")
