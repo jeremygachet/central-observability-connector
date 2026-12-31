@@ -1,0 +1,88 @@
+=== Central Observability Connector ===
+Contributors: jeremygachet
+Tags: monitoring, observability, performance, security, logs
+Requires at least: 6.5
+Tested up to: 7.2
+Requires PHP: 8.1
+Stable tag: 0.1.0
+License: GPL-2.0-or-later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+
+Records durations, errors and site state without personal data, for a collector you run to pull into your own monitoring stack.
+
+== Description ==
+
+Shared hosting rarely lets you install a monitoring agent. This plugin measures the site from the inside and keeps the measurements for about three days. A small Python script, run on your own machine, pulls them over HTTPS and writes plain JSON lines that any monitoring tool can read. The site never connects to your monitoring system.
+
+**What it records**
+
+* For each request handled by PHP: kind of page (such as `page:post`), method, status, duration, number of database queries, memory.
+* PHP fatal errors: type, exception class, file and line. Never the message.
+* Number of failed logins, without the name that was tried.
+* Category of a well-known attack recognised in the address (such as `sql_injection`). Nothing is blocked.
+* At most once an hour, during a pull: versions, number of pending updates, late scheduled tasks.
+
+**What it never records**
+
+Page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token, submitted content, text of error messages. The address, the IP address and the browser name are compared in memory, then forgotten.
+
+**What it cannot see**
+
+Pages served by a page cache, images and other files do not go through PHP: they are not recorded.
+
+The collector, the event format and the source code are on [GitHub](https://github.com/jeremygachet/central-observability-connector). The collector needs Python 3.12 or later on Linux or macOS.
+
+== Installation ==
+
+1. Install and activate the plugin.
+2. On your machine, download `collector/collector.py` from the GitHub repository and run `python3 collector.py --new-token example.token`. It prints a fingerprint of 64 characters.
+3. In Settings > Observability, paste the fingerprint and save.
+4. Run `python3 collector.py --url https://example.com --site example.com --token example.token --state example.state --output example.ndjson`.
+
+The site must use HTTPS. Multisite, SQLite, 32-bit PHP and plugins that replace the database class (HyperDB, LudicrousDB) are not supported: the plugin then refuses to start and says why.
+
+== External services ==
+
+By default the plugin contacts no external service.
+
+If an administrator ticks "Compare visitors' IP addresses with public lists of malicious addresses", the site downloads two lists once a day, and again after 1, 3, 9 then 23 hours if a download fails. Unticking the box stops the downloads and deletes the lists.
+
+What is sent: an ordinary download request. The services see the IP address of your server, the time, the name `central-observability-connector` and the version label (ETag) of the list already held. They receive neither the address of your site nor anything about your visitors: the comparison happens on your server.
+
+* **IPsum**, a list of IP addresses, downloaded from raw.githubusercontent.com, a service of GitHub: [project](https://github.com/stamparm/ipsum), [GitHub terms of service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service), [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+* **DROP**, lists of IP ranges, downloaded from www.spamhaus.org, (c) The Spamhaus Project SLU: [project](https://www.spamhaus.org/blocklists/do-not-route-or-peer/), [terms of use](https://www.spamhaus.org/blocklists/drop-fair-use-policy/), [privacy notice](https://www.spamhaus.org/privacy-notice/). By ticking the box you accept these terms.
+
+This plugin is not affiliated with any of these projects.
+
+== Frequently Asked Questions ==
+
+= The collector gets a 404. Why? =
+
+The route only exists for a request in HTTPS that carries the right token. Otherwise WordPress gives its usual 404. Check the fingerprint in Settings > Observability, then the next question.
+
+= HTTPS behind a proxy =
+
+If a proxy or CDN receives HTTPS and talks to the site in HTTP, WordPress does not know that the visit is secure. Add this to wp-config.php, above "That's all, stop editing!", only if the proxy always sets this header itself:
+
+`if ( 'https' === ( $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '' ) ) { $_SERVER['HTTPS'] = 'on'; }`
+
+= How long are the measurements kept? =
+
+They are deleted at the first cleanup after 3 days. Cleanup runs at each pull, once a day by WP-Cron, and after one write in a hundred. A site without visits, pulls or WP-Cron keeps them longer. The very last row always stays until a newer one is written. The table also holds 50,000 rows at most, between two cleanups; change this with `define( 'CENTOBS_MAX_ROWS', 20000 );` in wp-config.php (200,000 at most).
+
+= What happens when I deactivate or delete the plugin? =
+
+Deactivating empties the table and keeps the settings. If the table stays locked for more than five seconds, by a backup for example, a page or a WP-CLI message says so, and the table is emptied when you activate the plugin again. Deleting the plugin removes its table, options, tasks and files.
+
+= Can it slow down my site? =
+
+Each request adds one short database write at its very end. If another process locks the table, a page waits one second at most, then nothing is recorded for a minute.
+
+= Can a plugin's REST routes reveal names? =
+
+The full model of a route is kept only for routes that WordPress itself declares. For the others only the namespace is kept, for example `rest:/shop/v3/{...}`. The filters `centobs_trusted_rest_namespaces` and `centobs_rest_namespace_name` change this.
+
+== Changelog ==
+
+= 0.1.0 =
+First public version.

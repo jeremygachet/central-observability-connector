@@ -1,0 +1,67 @@
+# Central Observability Connector
+
+*[English version](README.md), qui fait référence.*
+
+Intègre un site WordPress à votre supervision centrale quand vous ne pouvez pas installer d'agent sur son serveur, par exemple en
+hébergement mutualisé.
+
+- **L'extension** mesure chaque requête et garde le résultat dans une table du site, environ 3 jours.
+- **`collector/collector.py`**, sur votre machine, vient chercher les mesures en HTTPS. Le site ne se connecte jamais chez vous.
+- **La sortie** est du JSON par lignes ([format](docs/event-format.md), en anglais), lisible par tout outil.
+  [Elasticsearch](docs/elasticsearch.md) n'est qu'un exemple.
+
+## Ce qui est enregistré, et ce qui ne l'est pas
+
+Enregistré : type de page, méthode, code de réponse, durée, requêtes SQL, mémoire, erreurs fatales de PHP (type, classe, fichier, ligne),
+nombre de connexions ratées, catégorie d'une attaque reconnue et, une fois par heure, versions et compteurs du site.
+
+**Jamais enregistré ni transmis :** adresse de la page, paramètres, slug, mots cherchés, adresse IP, navigateur, page d'origine, cookies,
+nom d'utilisateur, e-mail, jeton, contenu envoyé, texte des messages d'erreur. L'adresse de la page, l'adresse IP et le navigateur sont
+comparés en mémoire, puis oubliés. Rien n'est bloqué.
+
+Deux noms propres à votre site peuvent apparaître : le nom technique d'un type de contenu (`page:book`) et l'espace de noms des routes
+REST d'une extension (`rest:/shop/v3/{...}`).
+
+## Installer
+
+Il faut WordPress 6.5 ou plus, PHP 8.1 ou plus en 64 bits, MySQL ou MariaDB, et HTTPS. Le multisite, SQLite et un `wp-content/db.php` qui
+remplace la classe de base de données ne sont pas pris en charge : l'extension refuse alors de démarrer et dit pourquoi. Le collecteur
+demande Python 3.12 ou plus, sous Linux ou macOS.
+
+1. Sur votre machine, créez le jeton. Il y reste ; la commande affiche son **empreinte** :
+
+   ```sh
+   python3 collector/collector.py --new-token exemple.token
+   ```
+
+2. Dans WordPress, installez `central-observability-connector.zip`, pris dans les
+   [versions publiées](https://github.com/jeremygachet/central-observability-connector/releases), puis activez l'extension.
+3. Dans Réglages > Observabilité, collez l'empreinte et enregistrez.
+4. Lancez le collecteur, qui relève les mesures chaque minute :
+
+   ```sh
+   python3 collector/collector.py --url https://example.com --site example.com \
+     --token exemple.token --state exemple.state --output exemple.ndjson
+   ```
+
+Prévoyez une relance automatique : le collecteur réessaie si le site ne répond pas, mais s'arrête si le disque est plein. Il reprend
+ensuite où il en était. Les options du collecteur et de l'extension sont décrites dans le [README anglais](README.md#collector-options).
+
+Si un relais (CDN, répartiteur) reçoit le HTTPS et parle en HTTP au site, le relevé obtient un 404 : voyez
+[HTTPS behind a proxy](README.md#https-behind-a-proxy).
+
+## À savoir
+
+- **Ce que le serveur web sert sans PHP n'est pas vu :** pages en cache, images, fichiers. Avec un cache de pages, la plupart des visites
+  manquent donc.
+- `threat` est un indice, pas une preuve. Seuls les 4 096 premiers caractères de l'adresse et le nom du navigateur sont examinés.
+- Les listes d'adresses malveillantes sont **désactivées par défaut**. Une fois la case cochée, votre serveur contacte GitHub et Spamhaus une
+  fois par jour. Ils voient l'adresse IP du serveur, pas celles des visiteurs.
+- Les mesures sont effacées **au premier ménage après 3 jours** : à chaque relevé, chaque jour par WP-Cron, et après une écriture sur cent.
+  Sans visite, relevé ni WP-Cron, elles restent plus longtemps.
+- Désactiver l'extension vide la table. Si une sauvegarde la verrouille plus de cinq secondes, un message le dit, et les mesures restent
+  jusqu'à la réactivation ou la suppression de l'extension.
+
+Les autres limites sont dans le [README anglais](README.md#limits). Pour signaler une faille : [SECURITY.md](SECURITY.md).
+
+Licence : [GPL-2.0-or-later](LICENSE).
