@@ -168,6 +168,8 @@ collector refuses a file that starts with the other one.
 | `severityNumber` | 17 (ERROR): `fatal`, or `status` from 500. 13 (WARN): `login_failed`; `administrator_added`, `file_editor_used` or outcome `failed`; `threat`, or a number above 0 in `warnings`, `mail_failures`, `http_calls_failed` or `cron_errors`. 9 (INFO): the rest |
 | Attribute `log.record.uid` | `<site>/<event_id>`: records with the same value are duplicates |
 
+A file is renamed to `<name>.1` above 50 MB: about 54,000 ordinary requests, or 193,000 with `--format flat`.
+
 `traceId`, `spanId`, `severityText` and `body` are absent. `schema_version` is not written. An empty text is left out.
 
 Names without `centobs.` are those of the OpenTelemetry [semantic conventions](https://opentelemetry.io/docs/specs/semconv/) 1.46.0. All are
@@ -176,7 +178,7 @@ stable there, except `log.record.uid` (development) and `process.runtime.*` (rel
 | Field | Attribute | Type | Content |
 |---|---|---|---|
 | `method` | `http.request.method` | string | `OTHER` becomes `_OTHER`; left out for `CLI` |
-| `route` | `centobs.route` | string | Always. Also `http.route` (string), without `rest:`, when it is a complete REST template: `/wp/v2/posts/{id}`, never with `{...}` or `{redacted}`. The prefix (`/wp-json`) is not in it |
+| `route` | `centobs.route` | string | Always. Also `http.route` (string), without `rest:`, when it is a complete REST template: `/wp/v2/posts/{id}`, never `/` alone nor with `{...}` or `{redacted}`. The prefix (`/wp-json`) is not in it |
 | `status` | `http.response.status_code` | int | Left out when unknown (0) |
 | `duration_ms` | `centobs.request.duration` | double | Seconds |
 | `db_queries` | `centobs.db.query_count` | int | |
@@ -231,3 +233,6 @@ stable there, except `log.record.uid` (development) and `process.runtime.*` (rel
 
 Fields are checked one by one, not against each other: a broken or hacked site can send `fatal_message` with `fatal` false. It is then
 written as `exception.message`, and only a status from 500 gives an `error.type`.
+
+`exception.stacktrace` can also come without `exception.type` or `exception.message`, which the conventions ask for: the class is not
+always certain, and messages are off by default. `centobs.php.error.level` is there in that case.

@@ -374,12 +374,13 @@ def write_state(path, state):
 
 
 def read_state(path):
-    new = {"stream": "", "cursor": 0, "checkpoint": 0, "output_size": 0, "last_success": None}
+    new = {"stream": "", "cursor": 0, "checkpoint": 0, "output": None, "output_size": 0, "last_success": None}
     try:
         saved = json.loads(path.read_text())
         if re.fullmatch(r"[0-9a-f]{0,16}", saved["stream"]) and integer(MAX_CURSOR)(saved["cursor"]) \
                 and integer(10**15)(saved["checkpoint"]) and integer(MAX_CURSOR)(saved["output_size"]):
-            return {**new, **{name: saved.get(name) for name in new}}
+            path = saved.get("output")
+            return {**new, **{name: saved.get(name) for name in new}, "output": path if isinstance(path, str) else None}
     except FileNotFoundError:
         return new
     except (ValueError, KeyError, TypeError, RecursionError):
@@ -408,7 +409,7 @@ def to_otlp(e, site, observed):
     values = {  # An empty text is left out.
         **e,
         "method": {"CLI": "", "OTHER": "_OTHER"}.get(e.get("method"), e.get("method", "")),
-        "http_route": route[5:] if route.startswith("rest:/") and "{...}" not in route and "{redacted}" not in route else "",
+        "http_route": route[5:] if route.startswith("rest:/") and route != "rest:/" and "{...}" not in route and "{redacted}" not in route else "",
         "status": status or "",
         "error": (e.get("fatal") and (e.get("fatal_class") or e.get("fatal_type"))) or (str(status) if status >= 500 else ""),
         "fatal_stack": "\n".join(f"#{n} {frame}" for n, frame in enumerate(e.get("fatal_stack", ()))),
@@ -454,30 +455,62 @@ def read_back(line):
     return site, {"stream": stream, "cursor": int(n), "checkpoint": checkpoint}
 
 
-def recover_output(output, state, site, form):
-    """After a stop between output and state: moves the cursor forward according to the end of the file."""
-    if not output.exists():
-        state["output_size"] = 0
-        return
-    with output.open("r+b") as f:
-        other = "flat" if form == "otlp" else "otlp"
-        if f.read(20).startswith(START_OF_LINE[other]):
-            raise Failure(f"{output}: this file holds the other format: add --format {other}, or choose a new file")
-        end = f.seek(0, os.SEEK_END)
-        position = state["output_size"] if state["output_size"] <= end else 0
+def read_lines(path, position, use=lambda line: None):
+    """Gives each line after this position to use(). Returns the position after the last complete line."""
+    try:
+        f = path.open("rb")
+    except FileNotFoundError:
+        return 0
+    with f:
+        if position > f.seek(0, os.SEEK_END):
+            position = 0
         f.seek(position)
         for line in f:
             if not line.endswith(b"\n"):
-                f.truncate(position)  # A cut line: it will be asked for again.
                 break
             position += len(line)
-            try:
-                found, last = read_back(line)
-            except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
-                continue
-            if found == site:  # Not left by a collector of another site: its numbers mean nothing here.
-                state.update(last)
-    state["output_size"] = position
+            use(line)
+    return position
+
+
+def format_of(path):
+    """Format of the first line that has one, or None."""
+    if path.exists():
+        with path.open("rb") as f:
+            for line in f:
+                for form, start in START_OF_LINE.items():
+                    if line.lstrip().startswith(start):
+                        return form
+    return None
+
+
+def recover_output(a, state):
+    """After a stop between output and state: moves the cursor forward according to the end of the file."""
+    def use(line):
+        try:
+            site, last = read_back(line)
+        except (ValueError, LookupError, TypeError, AttributeError, OverflowError, RecursionError):
+            return
+        if site == a.site:  # Not left by a collector of another site: its numbers mean nothing here.
+            state.update(last)
+
+    # Only the file that the state describes says where the last pull stopped: another one may hold older events.
+    output = pathlib.Path(os.path.abspath(a.output))
+    previous = pathlib.Path(state["output"] or output)  # Version 0.1.0 did not write the path.
+    if previous.name == output.name and not previous.exists():
+        previous = output  # Its folder was renamed.
+    if previous == output or previous.is_file():
+        state["output_size"] = read_lines(previous, state["output_size"], use)
+    state["output"] = str(previous)
+    found = format_of(output)
+    if found not in (None, a.format):
+        write_state(a.state, state)  # Whoever chooses a new file then goes on from here.
+        raise Failure(f"{a.output}: this file holds the other format: add --format {found}, or choose a new file")
+    if previous != output:
+        state.update(output=str(output), output_size=read_lines(output, 0))
+        write_state(a.state, state)  # Before the first line, so that a stop just after it is seen.
+    if output.exists():
+        os.truncate(output, state["output_size"])  # A cut line: it will be asked for again.
 
 
 def write_events(a, events, state):
@@ -651,7 +684,7 @@ def collect(a):
     with only_user(a.state, "state"), only_user(a.output, "output") if a.output else contextlib.nullcontext():
         state = read_state(a.state)
         if a.output:
-            recover_output(a.output, state, a.site, a.format)
+            recover_output(a, state)
         failures = 0
         while True:
             try:
