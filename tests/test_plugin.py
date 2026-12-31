@@ -491,7 +491,7 @@ if ( isset( $_GET['test_previous_handler'] ) ) {
                 wp("option", "update", "centobs_php_warnings", "0")
                 self.assertEqual(seen, self.report(kinds, previous)[0])
                 self.assertEqual(e.get("warnings"), counted)
-                self.assertTrue(previous in (None, "private") or "Stock of" in seen, seen)
+                self.assertTrue(previous in (None, "private", "exit") or "Stock of" in seen, seen)
 
     def test_previous_handler_installed_again(self):
         # Above ours, it then calls ours, which calls it: it sees each error twice, but this ends.

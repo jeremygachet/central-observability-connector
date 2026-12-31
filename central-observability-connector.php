@@ -44,6 +44,7 @@ require __DIR__ . '/includes/ip-list.php';
 require __DIR__ . '/includes/rest-routes.php';
 require __DIR__ . '/includes/fatal-errors.php';
 require __DIR__ . '/includes/outgoing.php';
+require __DIR__ . '/includes/warnings.php';
 require __DIR__ . '/includes/request.php';
 require __DIR__ . '/includes/site-changes.php';
 require __DIR__ . '/includes/site-state.php';
@@ -59,6 +60,8 @@ if ( null !== incompatibility() ) {
 	add_action( 'centobs_cleanup', __NAMESPACE__ . '\\clean_up_while_stopped', 10, 0 );
 	return;
 }
+
+watch_warnings();
 
 add_action( 'init', __NAMESPACE__ . '\\check_schema', 0, 0 );
 add_action( 'centobs_update_ip_list', __NAMESPACE__ . '\\run_ip_list_task', 10, 0 );

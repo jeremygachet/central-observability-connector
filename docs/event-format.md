@@ -50,7 +50,7 @@ Three kinds of text are used below:
 | `fatal_stack` | list of texts | Only if `fatal`: 1 to 10 frames, innermost first, each `<file>(<line>)`, for example `plugins/a/b.php(12)`; no `other`, no `outside`, no function, no argument |
 | `threat` | text | Only if an attack is recognised: `sql_injection`, `code_injection`, `path_traversal`, `xss`, `webshell`, `jndi`, `enumeration`, `scanner` |
 | `ip_reputation` | text | Only if the address is listed: `malicious` (IPsum score of 3 or more) or `suspicious` (score 1 or 2) |
-| `warnings` | integer | PHP warnings not silenced with `@`, only if their option is on; 10,000,000 at most |
+| `warnings` | integer | PHP warnings not silenced with `@`, only if their option is on and there is at least one; 10,000,000 at most. Not seen: those before this plugin is loaded, those of WP-CLI, and those that another error handler keeps for itself |
 | `warning_type` | text | Of the first warning: `E_WARNING` or `E_USER_WARNING` |
 | `warning_file` | file | Of the first warning |
 | `warning_line` | integer | Of the first warning, 10,000,000 at most |
