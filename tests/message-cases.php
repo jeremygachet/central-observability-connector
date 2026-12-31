@@ -405,9 +405,8 @@ namespace CentralObservabilityConnector {
 		check( 'Client Dupont unknown' === mask_message( 'Client Dupont unknown' ), 'nothing was sent' );
 
 		// WordPress replaces every value by one with slashes: the copy of a large form would then stay in memory for nothing.
-		foreach ( array( 'one value' => array( str_repeat( "'", 4000000 ) ), 'many values' => range( 1, 100000 ) ) as $name => $large ) {
-			request( post: array( 'a' => $large ) );
-			unset( $large );
+		foreach ( array( 'one value' => fn() => array( str_repeat( "'", 4000000 ) ), 'many values' => fn() => range( 1, 100000 ) ) as $name => $large ) {
+			request( post: array( 'a' => $large() ) );
 			original_request( true );
 			check( null === known_request_values( '' ), "$name: no message" );
 			$held = memory_get_usage();
