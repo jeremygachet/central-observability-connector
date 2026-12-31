@@ -7,3 +7,5 @@ __pycache__/
 *.ndjson*
 *.state*
 *.token*
+*.jsonl*
+!/tests/sample-events.otlp.jsonl
