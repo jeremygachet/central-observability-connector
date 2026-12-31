@@ -1301,6 +1301,11 @@ class Settings(unittest.TestCase):
         self.assertEqual(read(), ["0", "1"])
         self.assertNotIn("centobs_update_ip_list", scheduled())
 
+    def test_link_on_the_plugins_screen(self):
+        # Right after activation, the administrator is on this screen.
+        row = re.search(rf'<tr[^>]*data-plugin="{SLUG}/.*?</tr>', self.admin("/wp-admin/plugins.php")[2], re.S)[0]
+        self.assertIn(f'{SETTINGS}">Settings</a>', row)
+
     def test_unknown_notice_not_shown(self):
         self.assertNotIn("<script>xss", self.admin(SETTINGS + "&centobs_notice=%3Cscript%3Exss")[2])
 
