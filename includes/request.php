@@ -10,8 +10,8 @@ namespace CentralObservabilityConnector;
 
 defined( 'ABSPATH' ) || exit;
 
-const MAX_KEPT_MESSAGE = 65536; // Bytes. The text of a warning or of a failed e-mail waits in memory for the end of the request: above, it is not kept.
-const MAX_RECIPIENTS   = 50;
+const MAX_KEPT_MESSAGE   = 65536; // Bytes. The text of a warning or of a failed e-mail waits in memory for the end of the request: above, it is not kept.
+const MAX_CORRESPONDENTS = 50;
 
 const HTTP_METHODS = array( 'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS' );
 
@@ -51,34 +51,53 @@ function count_mail_failure( $error = null ): void {
 	$text = $error->get_error_message();
 	$data = $error->get_error_data();
 	// @phpstan-ignore function.alreadyNarrowedType (another plugin can put anything there)
-	if ( is_string( $text ) && strlen( $text ) <= MAX_KEPT_MESSAGE && ! names_a_recipient( $text, is_array( $data ) ? $data['to'] ?? null : null ) ) {
+	if ( is_string( $text ) && strlen( $text ) <= MAX_KEPT_MESSAGE && ! names_a_correspondent( $text, is_array( $data ) ? $data['to'] ?? null : null ) ) {
 		Request_State::$mail_message = $text;
 	}
 }
 
 /**
- * Whether a text repeats the name of a recipient outside an e-mail address: mail servers answer "user jane.doe unknown", which
- * has no recognisable shape. The recipients are only compared, never recorded. In doubt, the answer is yes.
+ * Whether a text repeats a name or a domain of the e-mail outside an address: mail servers answer "user jane.doe unknown", which
+ * has no recognisable shape. WordPress only gives the recipients: the sender, the copies and the reply address are read from its
+ * mailer. All of them are only compared, never recorded. In doubt, the answer is yes.
  *
  * @param string $text       Text of the error.
  * @param mixed  $recipients One address or several, as "Jane Doe <jane.doe@example.com>".
  */
-function names_a_recipient( string $text, $recipients ): bool {
+function names_a_correspondent( string $text, $recipients ): bool {
+	$mailer     = $GLOBALS['phpmailer'] ?? null;
 	$recipients = is_string( $recipients ) ? explode( ',', $recipients ) : $recipients;
-	if ( ! is_array( $recipients ) || ! $recipients || count( $recipients ) > MAX_RECIPIENTS || array_filter( $recipients, 'is_string' ) !== $recipients ) {
+	if ( ! $mailer instanceof \PHPMailer\PHPMailer\PHPMailer || ! is_array( $recipients ) || array_filter( $recipients, 'is_string' ) !== $recipients ) {
 		return true;
 	}
-	$text = preg_replace( '/[^\s<>@]*+@[^\s<>]++/u', ' ', $text ); // Always masked.
-	foreach ( $recipients as $recipient ) {
-		$name = preg_replace( '/@[^@]*$/D', '', $recipient );
-		if ( null === $text || null === $name || false === preg_match_all( '/[\p{L}\p{N}\p{M}]{2,}+/u', $name, $words ) ) {
-			return true;
+	$used = array_merge( $mailer->getToAddresses(), $mailer->getCcAddresses(), $mailer->getBccAddresses(), array_values( $mailer->getReplyToAddresses() ) );
+	if ( ! $mailer->getToAddresses() || count( $recipients ) > MAX_CORRESPONDENTS || count( $used ) > MAX_CORRESPONDENTS ) {
+		return true;
+	}
+	foreach ( $mailer->getToAddresses() as $to ) {
+		if ( false === stripos( implode( ' ', $recipients ), $to[0] ) ) {
+			return true; // The mailer still holds another e-mail.
 		}
-		foreach ( $words[0] as $word ) {
-			if ( 0 !== preg_match( '/(?<![\p{L}\p{N}])' . $word . '(?![\p{L}\p{N}])/iu', $text ) ) {
-				return true;
+	}
+	try {
+		// Addresses go first: they are always masked. Same limits of a word as in shape_spans().
+		$text  = fold( ' ' . replace_or_fail( '/[^\s<>(),@]*+@[^\s<>(),]++/u', ' ', $text ) );
+		$words = folded_words( $text );
+		foreach ( array_filter( array_merge( $recipients, array( $mailer->From, $mailer->FromName, $mailer->Sender ), ...$used ) ) as $name ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- names chosen by PHPMailer.
+			foreach ( matches_or_fail( '/@([^\s<>@]++)/u', $name ) as $m ) {
+				if ( found_or_fail( '/(?<![\p{L}\p{N}])' . preg_quote( fold( $m[1][0] ), '/' ) . '(?![\p{L}\p{N}])/u', $text ) ) {
+					return true;
+				}
+			}
+			$person = replace_or_fail( '/@[^@]*$/D', '', $name );
+			foreach ( '' === $person ? array() : array_intersect_key( folded_words( $person ), $words ) as $word => $unused ) {
+				if ( char_count( (string) $word ) > 1 ) {
+					return true;
+				}
 			}
 		}
+	} catch ( \Throwable $e ) {
+		return true;
 	}
 	return false;
 }
