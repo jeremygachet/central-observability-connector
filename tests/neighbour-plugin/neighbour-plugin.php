@@ -68,6 +68,8 @@ function test_calls( $kinds ) {
 	}
 }
 add_filter( 'pre_http_request', fn( $previous, $args, $url ) => str_contains( $url, 'answered.example' ) ? new WP_Error( 'test', 'secret-message' ) : $previous, 10, 3 );
+// The tests give this name an address of the container itself, which WordPress refuses otherwise.
+add_filter( 'http_request_host_is_external', fn( $external, $host ) => $external || 'jane-doe.example' === $host, 10, 2 );
 function test_deep( $secret, $more ) {
 	if ( ! $more ) {
 		throw new DomainException( 'secret-message' );

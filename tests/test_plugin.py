@@ -469,6 +469,57 @@ class OutgoingCalls(unittest.TestCase):
         found = json.loads(php(f"echo wp_json_encode( array_map( fn( $h ) => outgoing_host( $h ), json_decode( <<<'E'\n{json.dumps(list(cases))}\nE ) ) );"))
         self.assertEqual(dict(zip(cases, found)), cases)
 
+    def test_host_sent_in_a_pingback(self):
+        # Anybody can send one. Its XML can write a name in many ways that a search of the text does not see.
+        shell("grep -q jane-doe.example /etc/hosts || echo '127.0.0.1 jane-doe.example' >> /etc/hosts", "web")
+        for source in ("http://&#106;ane-doe.example:8080/", "<![CDATA[http://jane-]]><![CDATA[doe.example:8080/]]>"):
+            body = ("<?xml version='1.0'?><methodCall><methodName>pingback.ping</methodName><params>"
+                    f"<param><value><string>{source}</string></value></param><param><value><string>{URL}/hello-world/</string></value></param>"
+                    "</params></methodCall>")
+            with self.subTest(source):
+                e = recorded("/xmlrpc.php", body.encode(), {"Content-Type": "text/xml"})[1]
+                self.assertEqual((e["route"], *(e.get(name) for name in self.FIELDS)), ("xmlrpc", 1, 1, "{request}", "connect"))
+
+    def recorded_host(self, host, home="https://shop.example.com", **sent):
+        """What is recorded of a host when these values were sent."""
+        values = json.dumps({"HTTP_HOST": home.split("/")[2], **sent})
+        return php(f"$_SERVER = json_decode( <<<'E'\n{values}\nE, true ) + $_SERVER; $_POST = array( 'x' => $_SERVER['x'] ?? '' );"
+                   f"add_filter( 'option_home', fn() => '{home}' ); echo outgoing_host( '{host}' );")
+
+    def test_parent_of_a_host_sent_by_the_visitor(self):
+        self.assertEqual(self.recorded_host("api.jane-doe.example", x="jane-doe.example"), "{request}")
+        self.assertEqual(self.recorded_host("api.jane-doe.example", HTTP_REFERER="https://www.jane-doe.example/"), "{request}")
+        self.assertEqual(self.recorded_host("jane-doe.example", x="example"), "jane-doe.example")  # Two labels: nothing to look for.
+        self.assertEqual(self.recorded_host("api.service.example", x="other.example"), "api.service.example")
+        # Every visitor sends the name of the site, which would hide each of its neighbours.
+        self.assertEqual(self.recorded_host("api.shop.example.com"), "api.shop.example.com")
+        self.assertEqual(self.recorded_host("api.example.com"), "api.example.com")
+        self.assertEqual(self.recorded_host("api.example.com", x="example.com"), "{request}")
+        self.assertEqual(self.recorded_host("api.mail.shop.example.com", x="jane@mail.shop.example.com"), "{request}")
+
+    def test_encoded_host_sent_by_the_visitor(self):
+        name = "jane-doe.example"
+        escaped = "".join(f"\\u{ord(c):04x}" for c in name)
+        field = json.dumps({"a": name}).replace("j", "\\u006A")
+        for sent in (field, field.replace("\\", "\\\\").replace('"', '\\"'),  # The second as WordPress gives it, with slashes.
+                     escaped, json.dumps({"a": escaped}), urllib.parse.quote(escaped), "&#106;ane-doe&period;example", "%256aane-doe.example"):
+            with self.subTest(sent):
+                self.assertEqual(self.recorded_host(name, x=sent), "{request}")
+
+    def test_large_body_hides_every_host(self):
+        # Reading more would take memory and time from the site.
+        body = json.dumps({"x": ["y" * 100] * 700}).encode()
+        self.assertEqual(self.summary("dns", data=body, headers={"Content-Type": "application/json"}), (1, 1, "{request}", "dns"))
+        self.assertEqual(self.summary("dns", data=body[:60000], headers={"Content-Type": "application/json"}), (1, 1, "nowhere.invalid", "dns"))
+
+    def test_odd_answers(self):
+        # Another plugin can fire these hooks with anything: the call is counted, and nothing breaks.
+        for answer in ("new \\stdClass()", "null", "'x'", "array( 'response' => new \\stdClass() )", "array( 'response' => array( 'code' => array() ) )"):
+            with self.subTest(answer):
+                self.assertEqual(json.loads(php("start_outgoing_call( false );"
+                                                f"do_action( 'http_api_debug', {answer}, 'response', '', array( 'blocking' => true ), 'http://web/' );"
+                                                "echo wp_json_encode( array( Request_State::$calls, Request_State::$calls_failed ) );")), [1, 0])
+
     def test_own_host_is_shown(self):
         # Every visitor sends it, and it says nothing about them.
         self.assertEqual(php("add_filter( 'option_home', fn() => 'https://shop.example.com/a' ); $_SERVER['HTTP_REFERER'] = 'https://shop.example.com/';"
@@ -586,6 +637,14 @@ class SiteChanges(unittest.TestCase):
         self.assertEqual(self.upgrade("plugin", {"shop": "absent", "mall": "mall"}), [("plugin_updated", "shop", None), ("plugin_updated", "mall", None)])
         # Already up to date: nothing happened.
         self.assertEqual(self.upgrade("plugin", {"shop": None}), [])
+
+    def test_failed_installation(self):
+        self.install("shop")
+        php(f"""
+            require_once ABSPATH . 'wp-admin/includes/admin.php';
+            require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+            ( new \\Plugin_Upgrader( new \\Automatic_Upgrader_Skin() ) )->install( '{self.PACKAGES}/shop.zip' );""")  # Its folder already exists.
+        self.assertEqual(self.seen(), [("plugin_installed", None, "failed")])
 
     def test_themes(self):
         current = wp("option", "get", "stylesheet")
@@ -1341,7 +1400,7 @@ class SiteState(unittest.TestCase):
             count, ms = php("$t = hrtime( true ); echo count_administrators(), ' ', ( hrtime( true ) - $t ) / 1e6;").split()
             print(f"administrators counted among 128,000 accounts in {float(ms):.0f} ms", file=sys.stderr)
             self.assertGreaterEqual(int(count), 1)
-            self.assertLess(float(ms), 1000)
+            self.assertLess(float(ms), 200)  # Slower, it would have to be counted once a day.
         finally:
             sql("DELETE FROM wp_usermeta WHERE user_id = 4000000000")
 
