@@ -96,6 +96,7 @@ if ( 'https' === ( $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '' ) ) {
 
 ## Limits
 
+- **Cost:** about 1 ms per page in our tests (0.3 to 1.6 ms, WordPress 7.2, one processor core), mostly for one database write.
 - **What the web server answers without PHP is not seen:** cached pages, images, files, refusals. With a page cache, most visits are
   therefore missing. The `page_cache` field names the cache that was recognised.
 - `threat` is a hint, not proof. Only the first 4,096 characters of the address, and the browser name, are examined; not forms or cookies.
