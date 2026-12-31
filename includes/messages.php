@@ -21,8 +21,9 @@ const EXAMINED_MESSAGE_BYTES = 4000;
 const KNOWN_VALUES = 500;
 const KNOWN_BYTES  = 65536;
 const FOLDED_BYTES = 524288; // One character can become eighteen.
-const WORD_BYTES   = 64; // A longer word is hidden without being compared.
-// Masking needs less than half of this. Running out of memory a second time would stop PHP before the shutdown functions of other plugins.
+const WORD_BYTES   = 64; // A longer word is hidden without being compared: the cost of comparing grows with the cube of its length.
+const KNOWN_SPANS  = 5000; // Values that overlap can be found many thousand times: above, there is no message.
+// Twice the most that was measured, 4.1 MB for the values and the message together; without KNOWN_SPANS it would be 33 MB. Running out of memory a second time would stop PHP before the shutdown functions of other plugins.
 const LEAST_FREE_MEMORY = 8388608;
 
 // Parts of an address that WordPress and WooCommerce chose, not the visitor. Hiding "admin" or "cart" everywhere would make messages useless.
@@ -214,7 +215,7 @@ function is_sent( string $word, array $sent ): bool {
  * @param string            $text  Clean text.
  * @param array<int, mixed> $known Values.
  * @return array<int, array{0: int, 1: int, 2: string}>
- * @throws \UnexpectedValueException If there are too many values, or something else than text and numbers.
+ * @throws \UnexpectedValueException If there are too many values or places, or something else than text and numbers.
  */
 function known_spans( string $text, array $known ): array {
 	$texts = array_filter( $known, 'is_scalar' );
@@ -223,14 +224,13 @@ function known_spans( string $text, array $known ): array {
 		|| found_or_fail( '~\\\\u[0-9a-f]{4}~i', $raw ) ) {
 		throw new \UnexpectedValueException( 'values' );
 	}
-	$once = urldecode( $raw );
 	$sent = array();
-	foreach ( array_unique( array( $raw, $once, urldecode( $once ), html_entity_decode( $raw, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) as $form ) {
+	foreach ( array_unique( array( $raw, urldecode( $raw ), urldecode( urldecode( $raw ) ), html_entity_decode( $raw, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) as $form ) {
 		$sent += '' === $form ? array() : folded_words( $form );
 	}
 	// These scripts have no space between words: any text of theirs that was sent hides all theirs in the message.
 	$unspaced = '~[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]~u';
-	$no_space = found_or_fail( $unspaced, $once );
+	$no_space = found_or_fail( $unspaced, implode( ' ', array_keys( $sent ) ) );
 
 	$spans = array();
 	foreach ( matches_or_fail( '~(?:%[0-9a-f]{2}|[\p{L}\p{N}\p{M}])++~iu', $text ) as $m ) {
@@ -238,7 +238,9 @@ function known_spans( string $text, array $known ): array {
 		// "%Be" may start a name or be an encoded byte: both readings count, and one that makes no sense hides the word.
 		$plain  = rawurldecode( rawurldecode( rawurldecode( $part ) ) );
 		$hidden = 1 !== preg_match( '//u', $plain ) || ( $no_space && found_or_fail( $unspaced, $plain ) );
-		foreach ( $hidden ? array() : folded_words( $part . ' ' . $plain ) as $word => $unused ) {
+		// After a backslash, the first letter may be the end of "\n", "\r" or "\t": the word is also compared without it.
+		$rest = $at > 0 && '\\' === $text[ $at - 1 ] && strspn( $part, 'nrt', 0, 1 ) ? substr( $plain, 1 ) : '';
+		foreach ( $hidden ? array() : folded_words( "$part $plain $rest" ) as $word => $unused ) {
 			$hidden = $hidden || is_sent( (string) $word, $sent );
 		}
 		if ( $hidden ) {
@@ -252,6 +254,9 @@ function known_spans( string $text, array $known ): array {
 		$size  = strlen( $value );
 		$at    = $size > 1 && $size <= WORD_BYTES && found_or_fail( '~[^\p{L}\p{N}]~u', $value ) ? strpos( $lower, $value ) : false;
 		while ( false !== $at ) {
+			if ( count( $spans ) > KNOWN_SPANS ) {
+				throw new \UnexpectedValueException( 'spans' );
+			}
 			$spans[] = array( $at, $at + $size, 'request' );
 			$at      = strpos( $lower, $value, $at + $size );
 		}
@@ -268,7 +273,7 @@ function known_spans( string $text, array $known ): array {
 function quoted_spans( string $text ): array {
 	// Not marks: the apostrophes of "isn't", "it's", "l'image", "jusqu'ici".
 	$apostrophe = '(?<=[a-z])[\'’](?:[tsdm]|re|ve|ll)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:[cdjlmnst]|[a-z]{0,6}qu|aujourd)[\'’](?=\p{L})';
-	$marks      = matches_or_fail( '~(?:' . $apostrophe . ')(*SKIP)(*FAIL)|[\'"`´‘’‚‛“”„‟«»‹›「」『』＂＇]~iu', $text );
+	$marks      = matches_or_fail( '~(?:' . $apostrophe . ')(*SKIP)(*FAIL)|[\'"`´‘’‚‛“”„‟«»‹›「」『』《》〝〟＂＇]~iu', $text );
 	if ( ! $marks ) {
 		return array();
 	}
