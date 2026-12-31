@@ -1117,13 +1117,14 @@ class Settings(unittest.TestCase):
         self.assertIn("Central Observability Connector stores technical measurements", self.admin("/wp-admin/options-privacy.php?tab=policyguide")[2])
 
     def test_french_translation(self):
-        wp("option", "update", "WPLANG", "fr_FR")
+        # Written directly: WordPress refuses a language whose own translation is not installed.
+        sql("REPLACE INTO wp_options (option_name, option_value, autoload) VALUES ('WPLANG', 'fr_FR', 'yes')")
         try:
             page = self.admin(SETTINGS)[2]
             for text in ("Dernier relevé", "Événements enregistrés", "Empreinte (64 caractères)"):
-                self.assertIn(text, page)
+                self.assertTrue(text in page, text)
         finally:
-            wp("option", "update", "WPLANG", "")
+            sql("DELETE FROM wp_options WHERE option_name = 'WPLANG'")
 
 
 class Failures(unittest.TestCase):
