@@ -1,23 +1,26 @@
-# Other tools: Logstash, Filebeat, Vector, Fluent Bit, Grafana Alloy, curl
+# Other tools: OpenTelemetry Collector, Logstash, Filebeat, Vector, Fluent Bit, Grafana Alloy, curl
 
 Two ways to bring the events into your monitoring:
 
-- **[A. Read the file written by the collector](#a-read-the-file-of-the-collector).** Recommended. The collector resumes where it was, refuses a cut
-  answer, recognises a restored backup and checks every field. Your tool only reads a local file.
+- **[A. Read the file written by the collector](#a-read-the-file-of-the-collector).** Recommended. The collector resumes where it was,
+  refuses a cut answer, recognises a restored backup and checks every field. Your tool only reads a local file.
 - **[B. Call the address of the plugin](#b-call-the-address-of-the-plugin)**, without the collector. One program less, but your tool
   then has to do that work, and most cannot.
 
 | | Tool | Resumes after a restart | Repeated events | Cut answer noticed | Restored backup noticed | Fields checked |
 |---|---|---|---|---|---|---|
+| A | Collector + [OpenTelemetry Collector](#opentelemetry-collector) | yes | recognised by their `log.record.uid`, refused by [Elasticsearch](elasticsearch.md#b-opentelemetry-collector) | yes | yes | yes |
 | A | Collector + [Filebeat](#filebeat), [Logstash](#logstash), [Vector](#vector) or [Fluent Bit](#fluent-bit) | yes | refused by their `_id` | yes | yes | yes |
 | A | Collector + [Grafana Alloy](#grafana-alloy-and-loki) | yes, with [two gaps](#grafana-alloy-and-loki) | stored twice | yes | yes | yes |
 | B | [Filebeat `cel`](#filebeat-cel-input) | yes | refused by their `_id` | yes | yes | **no** |
 | B | [curl in a script](#curl-in-a-script) | yes | one page, after a crash at the wrong moment | yes | yes | **no** |
 | B | [Logstash `http_poller`](#logstash-http_poller-small-sites-only) | **no: reads everything again each time** | refused by their `_id` | **no** | **no** | **no** |
 
-Every configuration below was run on the events of a WordPress 7.2 with this plugin: first read of several pages, then restart; in part A,
-also renaming of the file, and stop of the destination while events were waiting. Versions: Filebeat, Logstash and Elasticsearch 9.6.0, Vector 0.64.0, Fluent Bit 5.2.2, Grafana Alloy 1.23.0 with Loki 3.7.11,
-curl 8.24.0. They are examples: replace the addresses, and add the account of your destination.
+Every configuration below was run on the events of a WordPress 7.2 with version 0.2.0 of this plugin: first read of several pages, new
+events, then restart; in part A, also renaming of the file. The stop of the destination while events were waiting was tested with the lines
+of version 0.1.0, except for the OpenTelemetry Collector. Versions: Filebeat, Logstash and Elasticsearch 9.6.0, Vector 0.64.0, Fluent Bit
+5.2.2, Grafana Alloy 1.23.0 with Loki 3.7.11, OpenTelemetry Collector 0.167.0, curl 8.23.0. They are examples: replace the addresses, and
+add the account of your destination.
 
 **Same event, same identifier.** `event_id` is only unique within one site. Everywhere below, the identifier of a document is made from
 `site` **and** `event_id`, and the destination refuses a second document with the same one (`create`). After a restored backup, or when the
@@ -26,8 +29,9 @@ identifiers, whatever the tool.
 
 ## A. Read the file of the collector
 
-Start the collector as in the [README](../README.md#connect-your-monitoring), with `--format flat` for the field names of the
-[event format](event-format.md):
+Start the collector as in the [README](../README.md#connect-your-monitoring). Its default output is made for the
+[OpenTelemetry Collector](#opentelemetry-collector). **For every other tool below, add `--format flat`**: one simple object per event,
+with the field names of the [event format](event-format.md).
 
 ```sh
 python3 collector.py --url https://example.com --site example.com --format flat \
@@ -35,12 +39,14 @@ python3 collector.py --url https://example.com --site example.com --format flat 
 ```
 
 - The files are readable only by the account of the collector (0600): run your tool under the same account.
+- One file never holds both formats: the collector refuses a file that starts with the other one.
 - At 50 MB the file is renamed to `.ndjson.1` and replaces the previous one. Tools that recognise a renamed file watch both names, so
   that nothing is lost if this happens while they are stopped.
 
 ### OpenTelemetry Collector
 
-<!-- Written with version 0.2.0: otlp_json_file receiver on the default output. -->
+The only tool here that reads the default output, without `--format flat`. Its configuration, explained line by line, is in
+[OpenTelemetry](opentelemetry.md), and the one for Elasticsearch in [Elasticsearch](elasticsearch.md#b-opentelemetry-collector).
 
 ### Filebeat
 
@@ -228,7 +234,8 @@ and the headers of the answer are described in the [pull protocol](event-format.
   final address of the site.
 - **Plain permalinks:** if `/wp-json/` does not exist on the site, the address is
   `https://example.com/?rest_route=/central-observability-connector/v1/events`, and the parameters follow with `&` instead of `?`.
-- **Fields are not checked.** A hacked site can send any field, of any size: do not let an event choose its `site`, its identifier or its
+- **Fields are not checked.** If the site records the text of error messages, the second search for e-mail addresses and links, made by the
+  collector, does not happen either. A hacked site can send any field, of any size: do not let an event choose its `site`, its identifier or its
   destination. The configurations below take care of these three.
 - One reader per site: `buffer_dropped` is counted for a single one.
 
@@ -346,15 +353,16 @@ done
 ### Logstash, `http_poller` (small sites only)
 
 This input keeps no position and cannot use the headers of an answer to ask for the next page. It can only read the same first page, the
-oldest 5,000 events, again and again. This suits a site that records **fewer than 5,000 events in 3 days**. Beyond that, new events only
-appear once older ones are deleted: they arrive up to 3 days late. Prefer the collector with the [`file` input](#logstash).
+oldest 1,000 events, again and again: the site never sends more at once. This suits a site that records **fewer than 1,000 events in 3
+days**. Beyond that, new events only appear once older ones are deleted: they arrive up to 3 days late. Prefer the collector with the
+[`file` input](#logstash).
 
 ```
 input {
   http_poller {
     urls => {
       site => {
-        url => "https://example.com/wp-json/central-observability-connector/v1/events?limit=5000"
+        url => "https://example.com/wp-json/central-observability-connector/v1/events?limit=1000"
         headers => { "X-Centobs-Token" => "${CENTOBS_TOKEN}" }
       }
     }
