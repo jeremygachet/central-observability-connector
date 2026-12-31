@@ -671,7 +671,8 @@ class OutgoingCalls(unittest.TestCase):
         self.assertEqual(self.recorded_host("www." + host, x="jane-dupont"), "{request}")
         self.assertEqual(self.recorded_host("li.myshopify.example", x="li"), "{request}")
         # Sites are often named after a person: spaces, accents and signs are then changed.
-        for sent in ("Jane Dupont", "jane_dupont", "jane+dupont", "Jane  &amp; Dupont", "Jan\u00e9 Dupont", "JAN\u00c9-DUPONT", "Jane\u0301.Dupont", "Jan%C3%A9%20Dupont", "Jan%E9 Dupont"):
+        for sent in ("Jane Dupont", "jane_dupont", "jane+dupont", "Jane  &amp; Dupont",
+                     "Jan\u00e9 Dupont", "JAN\u00c9-DUPONT", "Jane\u0301.Dupont", "Jan%C3%A9%20Dupont", "Jan%E9 Dupont"):
             self.assertEqual(self.recorded_host(host, x=sent), "{request}", sent)
         self.assertEqual(self.recorded_host("jane_dupont.myshopify.example", x="jane-dupont"), "{request}")
         self.assertEqual(self.recorded_host("_jane.service.example", x="_jane"), "{request}")
