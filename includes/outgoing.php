@@ -1,0 +1,187 @@
+<?php
+/**
+ * Outgoing HTTP calls of the site: how many, how long, and the worst one. Never an address, a parameter or an error text.
+ *
+ * Not seen: plugins that use cURL or Guzzle directly, and a call that never comes back. A call made inside another one
+ * restarts the clock.
+ *
+ * @package CentralObservabilityConnector
+ */
+
+namespace CentralObservabilityConnector;
+
+defined( 'ABSPATH' ) || exit;
+
+const SLOW_CALL_MS       = 1000; // From there on, or after a failure, the host is worth recording.
+const MAX_CALLS          = 1000000;
+const MAX_DURATION_MS    = 86400000;
+const MAX_EXAMINED_BYTES = 262144; // Of what the visitor sent. Above, any host counts as theirs.
+
+/**
+ * Starts the clock, after every other filter: an answer supplied by another plugin is not a call.
+ *
+ * @param mixed $answer False, or the answer of another plugin. Returned unchanged.
+ * @return mixed
+ */
+function start_outgoing_call( $answer ) {
+	if ( false === $answer ) {
+		Request_State::$call_started = hrtime( true );
+	}
+	return $answer;
+}
+
+/**
+ * Counts a call that has just ended. Only the host is taken from the address, and stays in memory until the end of the request.
+ *
+ * @param mixed $response Answer or \WP_Error.
+ * @param mixed $context  Always "response" since WordPress 3.7.
+ * @param mixed $library  Unused.
+ * @param mixed $args     Arguments of the call.
+ * @param mixed $url      Address.
+ */
+function count_outgoing_call( $response, $context = '', $library = '', $args = array(), $url = '' ): void {
+	// WordPress starts WP-Cron without waiting for the answer: a time-out is normal there.
+	if ( null === Request_State::$call_started || 'response' !== $context || ! is_array( $args ) || empty( $args['blocking'] ) ) {
+		return;
+	}
+	$call = array(
+		'error' => outgoing_error( $response ),
+		'ms'    => ( hrtime( true ) - Request_State::$call_started ) / 1000000,
+	);
+	++Request_State::$calls;
+	Request_State::$calls_failed += null === $call['error'] ? 0 : 1;
+	Request_State::$calls_ms     += $call['ms'];
+	$worst                        = Request_State::$worst_call;
+	if ( null === $worst || array( null !== $call['error'], $call['ms'] ) > array( null !== $worst['error'], $worst['ms'] ) ) {
+		Request_State::$worst_call = $call + array( 'host' => is_string( $url ) ? (string) wp_parse_url( $url, PHP_URL_HOST ) : '' );
+	}
+}
+
+/**
+ * Kind of failure, or null for a success. The text of the error often contains the full address: only the cURL number is read.
+ *
+ * @param mixed $response Answer or \WP_Error.
+ */
+function outgoing_error( $response ): ?string {
+	if ( ! is_wp_error( $response ) ) {
+		$status = (int) wp_remote_retrieve_response_code( $response );
+		return $status < 400 ? null : ( $status > 999 ? 'other' : (string) $status );
+	}
+	if ( 'http_request_not_executed' === $response->get_error_code() ) {
+		return 'blocked';
+	}
+	$text = (string) $response->get_error_message();
+	if ( ! preg_match( '/^cURL error (\d{1,3}):/', $text, $m ) ) {
+		return str_contains( $text, 'timed out' ) ? 'timeout' : 'other'; // Without cURL, WordPress gives no number.
+	}
+	switch ( (int) $m[1] ) {
+		case 5:
+		case 6:
+			return 'dns';
+		case 7:
+			return 'connect';
+		case 28:
+			return 'timeout';
+		default:
+			return in_array( (int) $m[1], array( 35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91, 98 ), true ) ? 'tls' : 'other';
+	}
+}
+
+/**
+ * Fields about the outgoing calls of this request. Empty without any.
+ *
+ * @return array<string, mixed>
+ */
+function outgoing_calls(): array {
+	$worst = Request_State::$worst_call;
+	if ( null === $worst ) {
+		return array();
+	}
+	$fields = array(
+		'http_calls'        => min( MAX_CALLS, Request_State::$calls ),
+		'http_calls_failed' => min( MAX_CALLS, Request_State::$calls_failed ),
+		'http_calls_ms'     => min( MAX_DURATION_MS, round( Request_State::$calls_ms, 1 ) ),
+	);
+	if ( null === $worst['error'] && $worst['ms'] < SLOW_CALL_MS ) {
+		return $fields;
+	}
+	$details = array(
+		'http_call_host'  => outgoing_host( $worst['host'] ),
+		'http_call_ms'    => min( MAX_DURATION_MS, round( $worst['ms'], 1 ) ),
+		'http_call_error' => $worst['error'],
+	);
+	return $fields + array_filter( $details, fn( $value ) => null !== $value );
+}
+
+/**
+ * What is recorded of a host, or null if it is not an ordinary one.
+ *
+ * @param string $host Host of an address.
+ */
+function outgoing_host( string $host ): ?string {
+	$host   = strtolower( $host );
+	$host   = str_ends_with( $host, '.' ) ? substr( $host, 0, -1 ) : $host;
+	$labels = explode( '.', $host );
+	// IPv6, or IPv4 in any form: cURL also accepts 3405803853, 0xcb007147 and 203.0.113.0x4d. No real domain ends with a number.
+	if ( str_contains( $host, ':' ) || preg_match( '/^(?:\d+|0x[0-9a-f]*)$/D', end( $labels ) ) ) {
+		return 'ip';
+	}
+	foreach ( $labels as $label ) {
+		if ( ! preg_match( '/^[a-z0-9_-]{1,63}$/D', $label ) ) {
+			return null;
+		}
+	}
+	// Every visitor sends the name of the site itself, which reveals nothing.
+	if ( wp_parse_url( (string) get_option( 'home' ), PHP_URL_HOST ) !== $host && host_sent_by_visitor( $host ) ) {
+		return '{request}';
+	}
+	// What looks like an identifier: a number, four digits or more, a long mixture of letters and digits, a very long word.
+	$name = implode( '.', preg_replace( '/^(?:\d+|(?:\D*\d){4}.*|(?=.*\d).{16,}|.{41,})$/D', '{redacted}', $labels ) );
+	return strlen( $name ) > 253 ? null : $name;
+}
+
+/**
+ * Whether the visitor sent this host (pingback, preview of a link): it may then say something about them.
+ * A simple search of the full name in the address, the parameters, the headers and the body. In doubt, the answer is yes.
+ *
+ * @param string $host Host in lower case.
+ */
+function host_sent_by_visitor( string $host ): bool {
+	// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- only compared in memory; cleaning the values would hide a match.
+	$headers = array_filter( $_SERVER, fn( $name ) => str_starts_with( (string) $name, 'HTTP_' ), ARRAY_FILTER_USE_KEY );
+	$body    = (string) file_get_contents( 'php://input', false, null, 0, MAX_EXAMINED_BYTES + 1 );
+	$sent    = array( $_SERVER['REQUEST_URI'] ?? '', $_GET, $_POST, $_COOKIE, $headers, $body );
+	// phpcs:enable
+	if ( strlen( $body ) <= MAX_EXAMINED_BYTES ) {
+		$sent[] = json_decode( $body, true ); // The raw text may write a letter as \u0061.
+	}
+	$text = '';
+	array_walk_recursive(
+		$sent,
+		function ( $value ) use ( &$text ) {
+			if ( is_string( $value ) && strlen( $text ) <= MAX_EXAMINED_BYTES ) {
+				$text .= "\n" . $value;
+			}
+		}
+	);
+	return strlen( $text ) > MAX_EXAMINED_BYTES
+		|| 0 !== preg_match( '/(?<![a-z0-9_-])' . preg_quote( $host, '/' ) . '(?![a-z0-9_-])/', strtolower( rawurldecode( rawurldecode( $text ) ) ) );
+}
+
+/**
+ * Time spent in the database, only if the site itself sets SAVEQUERIES. This plugin never does: WordPress then keeps the text
+ * of every query in memory.
+ *
+ * @return array<string, float>
+ */
+function database_time(): array {
+	$queries = $GLOBALS['wpdb']->queries ?? null;
+	if ( ! defined( 'SAVEQUERIES' ) || ! SAVEQUERIES || ! is_array( $queries ) || ! $queries ) {
+		return array();
+	}
+	$seconds = 0.0;
+	foreach ( $queries as $query ) {
+		$seconds += is_array( $query ) && is_numeric( $query[1] ?? null ) ? (float) $query[1] : 0;
+	}
+	return array( 'db_ms' => min( MAX_DURATION_MS, max( 0.0, round( $seconds * 1000, 1 ) ) ) );
+}

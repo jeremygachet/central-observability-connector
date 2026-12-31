@@ -194,7 +194,9 @@ function measurements( ?array $fatal ): array {
 			'fatal'          => false,
 		),
 		$fatal ?? array(),
-		background_failures( null !== $fatal )
+		background_failures( null !== $fatal ),
+		outgoing_calls(),
+		database_time()
 	);
 }
 

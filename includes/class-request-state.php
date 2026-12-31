@@ -54,6 +54,41 @@ final class Request_State {
 	public static ?string $cron_hook = null;
 
 	/**
+	 * Start of the outgoing HTTP call in progress, in nanoseconds.
+	 *
+	 * @var int|null
+	 */
+	public static ?int $call_started = null;
+
+	/**
+	 * Outgoing HTTP calls that ended.
+	 *
+	 * @var int
+	 */
+	public static int $calls = 0;
+
+	/**
+	 * Of these, those that failed.
+	 *
+	 * @var int
+	 */
+	public static int $calls_failed = 0;
+
+	/**
+	 * Time spent in all of them, in milliseconds.
+	 *
+	 * @var float
+	 */
+	public static float $calls_ms = 0.0;
+
+	/**
+	 * The worst one: a failure first, then the slowest. Its host is as it was called, not as recorded.
+	 *
+	 * @var array{error: string|null, ms: float, host: string}|null
+	 */
+	public static ?array $worst_call = null;
+
+	/**
 	 * A pull was answered: the request is not recorded.
 	 *
 	 * @var bool

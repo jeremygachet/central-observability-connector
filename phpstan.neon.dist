@@ -12,3 +12,4 @@ parameters:
 		- REST_REQUEST
 		- XMLRPC_REQUEST
 		- WP_CACHE
+		- SAVEQUERIES

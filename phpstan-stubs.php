@@ -9,6 +9,7 @@
 define( 'CENTOBS_ALLOW_HTTP', false );
 define( 'WP_CLI', false );
 define( 'WP_CACHE', false );
+define( 'SAVEQUERIES', false );
 define( 'REST_REQUEST', false );
 define( 'XMLRPC_REQUEST', false );
 define( 'WP_UNINSTALL_PLUGIN', '' );
