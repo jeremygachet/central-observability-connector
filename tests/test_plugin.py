@@ -34,7 +34,7 @@ def recorded(path, *a, browser=visit, **k):
     before = last_id()
     code = browser(path, *a, **k)[0]
     found = events(before)
-    assert len(found) == 1, f"{path}: {len(found)} event(s) instead of one"
+    assert len(found) == 1, f"{path}: {len(found)} event(s) instead of one: {found}"
     return code, found[0]
 
 
@@ -255,8 +255,8 @@ class FatalErrors(unittest.TestCase):
         self.assertEqual(sql("SELECT COUNT(*) FROM wp_options WHERE option_name = 'test_unfinished'"), "0")
 
     def test_other_plugins_still_see_the_error(self):
-        order = json.loads(wp("option", "get", "active_plugins", "--format=json"))
-        self.assertLess(order.index(f"{SLUG}/{SLUG}.php"), order.index("zz-error-reader.php"))
+        order = wp("option", "get", "active_plugins", "--format=json")
+        self.assertLess(order.index(f"{SLUG}.php"), order.index("zz-error-reader.php"))
         name = "ab" * 16
         wp("option", "update", "centobs_ip_list_file", name)
         old = f"mkdir -p {UPLOADS} && touch -d @{int(time.time()) - 61} {UPLOADS}/pause"

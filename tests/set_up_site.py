@@ -27,6 +27,8 @@ F
 cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && apachectl graceful 2>/dev/null""", "web")
 # The disposable site is in HTTP: without this constant, the plugin refuses every pull.
 wp("config", "set", "CENTOBS_ALLOW_HTTP", "true", "--raw")
+# Otherwise WordPress 6.5 updates itself in the middle of a test, which is then recorded, rightly, as a site change.
+wp("config", "set", "AUTOMATIC_UPDATER_DISABLED", "true", "--raw")
 compose("exec", "-T", "cli", "cp", "-r", "/neighbour-plugin", "/var/www/html/wp-content/plugins/")
 wp("plugin", "install", f"/dist/{SLUG}.zip", "--activate", "--force")
 wp("plugin", "activate", "neighbour-plugin")
