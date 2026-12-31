@@ -62,7 +62,7 @@ This plugin is not affiliated with IPsum or GitHub.
 
 = The collector gets a 404. Why? =
 
-The route only exists for a request in HTTPS that carries the right token. Otherwise WordPress gives its usual 404. Check the fingerprint in Settings > Observability, then the next question.
+The route only exists for a request in HTTPS that carries the right token. Otherwise WordPress gives its usual 404. Check the fingerprint in Settings > Observability, then "HTTPS behind a proxy" below.
 
 = The collector gets a 401. Why? =
 

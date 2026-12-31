@@ -44,7 +44,7 @@ only if the administrator ticks the box.
 | Sanitise and validate input | OK | `$_POST` after `check_admin_referer()`, exact form expected for a fingerprint. `$_SERVER` goes through `sanitize_text_field()` (`server_value()`), then a list, an exact pattern or `filter_var()`. Two values are only unslashed, the requested address and the browser name, because sanitising would remove the attacks to recognise (`raw_server_value()`): they are compared in memory, never stored or displayed |
 | Escape output | OK | Late escaping everywhere. One exception: JSON lines sent as `application/x-ndjson`, which HTML escaping would break |
 | Nonces and capabilities | OK | `manage_options` and a nonce for each form (`test_refusals`) |
-| Safe SQL | OK | Everything goes through `$wpdb->prepare()`, table names included (`%i`). Two exceptions: the definition given to `dbDelta()`, and the groups of placeholders of an INSERT of several rows |
+| Safe SQL | OK | Every query that is not constant text goes through `$wpdb->prepare()`, table names included (`%i`). Two exceptions: the definition given to `dbDelta()`, and the groups of placeholders of an INSERT of several rows |
 | REST route with a permission check | OK | The route is only declared for a request that carries the right token, compared with `hash_equals()`. Otherwise: usual 404 (`test_same_404_as_a_missing_route`) |
 | Prefixes of at least four characters | OK | `centobs_`, `CENTOBS_`, namespace `CentralObservabilityConnector`. `DONOTCACHEPAGE` is shared by the cache plugins |
 | No direct access to files | OK | Each file checks `ABSPATH` or `WP_UNINSTALL_PLUGIN` |
