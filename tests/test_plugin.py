@@ -628,6 +628,7 @@ class OutgoingCalls(unittest.TestCase):
             "9f8e7d6c5b4a39281706abcdef.example.com": "{redacted}.example.com", "abcdefabcdefabcdef1.example.com": "{redacted}.example.com",
             "a" * 41 + ".example.com": "{redacted}.example.com", "a" * 64 + ".example.com": None, "a_b.example.com": "a_b.example.com",
             "bücher.example": None, "ex%61mple.com": None, "a..b": None, "": None, "a b.com": None, ".".join(["1"] * 60) + ".com": None,
+            "abcdefgh." * 27 + "abc.example": None, "abcdefgh." * 27 + "ab.example": "abcdefgh." * 27 + "ab.example",
         }
         found = json.loads(php(f"echo wp_json_encode( array_map( fn( $h ) => outgoing_host( $h ), json_decode( <<<'E'\n{json.dumps(list(cases))}\nE ) ) );"))
         self.assertEqual(dict(zip(cases, found)), cases)
@@ -672,13 +673,19 @@ class OutgoingCalls(unittest.TestCase):
         self.assertEqual(self.recorded_host("li.myshopify.example", x="li"), "{request}")
         # Sites are often named after a person: spaces, accents and signs are then changed.
         for sent in ("Jane Dupont", "jane_dupont", "jane+dupont", "Jane  &amp; Dupont",
-                     "Jan\u00e9 Dupont", "JAN\u00c9-DUPONT", "Jane\u0301.Dupont", "Jan%C3%A9%20Dupont", "Jan%E9 Dupont"):
+                     "Jan\u00e9 Dupont", "JAN\u00c9-DUPONT", "Jane\u0301.Dupont", "Jan%C3%A9%20Dupont", "Jan%E9 Dupont",
+                     # A byte that is not UTF-8, anywhere, does not switch the comparison off.
+                     "Jan\u00e9 Dupont %FF", "%FF Jane\u0301 Dupont", "caf%E9 Jan\u00e9 Dupont",
+                     # JSON: accents, two halves of one character, and a half alone, which nobody can read for certain.
+                     '{"n":"Jan\\u00e9 Dupont"}', "Jane\\u0301 Dupont", "Jane\\u2019\\\\u00a0Dupont", "Jane\\ud83d\\ude00Dupont", "x\\ud83d"):
             self.assertEqual(self.recorded_host(host, x=sent), "{request}", sent)
+        self.assertEqual(self.recorded_host(host, x="\\ud83d\\ude00 Jan\\u00e8s Dupont"), host)
         self.assertEqual(self.recorded_host("jane_dupont.myshopify.example", x="jane-dupont"), "{request}")
         self.assertEqual(self.recorded_host("_jane.service.example", x="_jane"), "{request}")
         for name in ("-", "_", "_a"):  # Nothing to look for.
             self.assertEqual(self.recorded_host(f"{name}.service.example", x="b - _ a"), f"{name}.service.example")
         # Known limits: only the whole word.
+        self.assertEqual(self.recorded_host("joerg-mueller.myshopify.example", x="J\u00f6rg M\u00fcller"), "joerg-mueller.myshopify.example")
         for sent in ("jane", "dupont", "janedupont", "jane-dupont-2", "jane-dupont-shop", "my-jane-dupont"):
             self.assertEqual(self.recorded_host(host, x=sent), host)
         self.assertEqual(self.recorded_host("jane-dupont.example", x="jane-dupont"), "jane-dupont.example")  # Known limit: two labels.
@@ -686,21 +693,72 @@ class OutgoingCalls(unittest.TestCase):
         self.assertEqual(self.recorded_host("api.service.example", x="api"), "api.service.example")
         self.assertEqual(self.recorded_host("fr.service.example", HTTP_ACCEPT_LANGUAGE="fr,en;q=0.5", HTTP_SEC_FETCH_SITE="none"), "fr.service.example")
 
+    def cost(self, prepare, run):
+        """Milliseconds, bytes of memory and result of some PHP code."""
+        ms, memory, result = json.loads(php(f"""
+            {prepare}
+            $before = memory_get_usage();
+            function_exists( 'memory_reset_peak_usage' ) && memory_reset_peak_usage();
+            $start  = hrtime( true );
+            $result = {run};
+            echo wp_json_encode( array( ( hrtime( true ) - $start ) / 1e6, memory_get_peak_usage() - $before, $result ) );"""))
+        print(f"{ms:.0f} ms, {memory / 1048576:.1f} MB: {run} after {prepare[:110]}")
+        return ms, memory, result
+
+    # Marks that ICU puts in order: the time it takes grows with the square of their number.
+    MARKS = ("\u0f73", "\u20d0\u1dce")
+
     def test_cost_of_comparing_a_host(self):
         # At the limit of size, with what costs most: accents, signs and beginnings of the name. The memory must stay under what is asked to be free.
-        for text in ("\u00e9", "e\u0301", "jane ", "jane-", "%C3%A9", " ", "\\xE9"):
+        for text in ("\u00e9", "e\u0301", "jane ", "jane-", "%C3%A9", " ", "\\xE9", *self.MARKS, "\\\\u00e9", "%25252525C3%25252525A9"):
             with self.subTest(text):
-                ms, memory, host = json.loads(php(f'''
-                    $_POST = array( 'x' => substr( str_repeat( "{text}", 500000 ), 0, 500000 ) );
-                    $before = memory_get_usage();
-                    function_exists( 'memory_reset_peak_usage' ) && memory_reset_peak_usage();
-                    $start = hrtime( true );
-                    $host  = outgoing_host( 'jane-dupont.myshopify.example' );
-                    echo wp_json_encode( array( ( hrtime( true ) - $start ) / 1e6, memory_get_peak_usage() - $before, $host ) );'''))
-                print(f"{text!r}: {ms:.0f} ms, {memory / 1048576:.1f} MB")
+                ms, memory, host = self.cost(f"$_POST = array( 'x' => substr( str_repeat( \"{text}\", 500000 ), 0, 500000 ) );",
+                                             "outgoing_host( 'jane-dupont.myshopify.example' )")
                 self.assertEqual(host, "jane-dupont.myshopify.example")
                 self.assertLess(ms, 500)
                 self.assertLess(memory, 8388608)
+
+    def test_cost_with_many_different_characters(self):
+        ms, memory, host = self.cost("$x = ''; for ( $i = 0x4E00; strlen( $x ) < 500000; $i++ ) { $x .= html_entity_decode( \"&#$i;\" ); } $_POST = array( 'x' => $x );",
+                                     "outgoing_host( 'jane-dupont.myshopify.example' )")
+        self.assertEqual(host, "jane-dupont.myshopify.example")
+        self.assertLess(ms, 700)
+        self.assertLess(memory, 8388608)
+
+    def test_cost_of_many_backslashes(self):
+        ms, _, host = self.cost("$_POST = array( 'x' => str_repeat( chr( 92 ), 499000 ) . ' u' );", "outgoing_host( 'jane-dupont.myshopify.example' )")
+        self.assertEqual(host, "jane-dupont.myshopify.example")
+        self.assertLess(ms, 500)
+
+    def test_cost_of_a_long_host(self):
+        # The time grows with the length of the name too: longer ones are refused before any comparison.
+        for host, sent, limit in (("a-" * 30 + "b." * 600 + "example", "a ", 50), (("a-" * 30 + "b.") * 3 + "abcdef.shop.example", "a ", 700),
+                                  (("a-" * 30 + "b.") * 3 + "abcdef.shop.example", "a" + " " * 1000, 700)):
+            with self.subTest(host):
+                ms, _, found = self.cost(f"$_POST = array( 'x' => substr( str_repeat( '{sent}', 250000 ), 0, 500000 ) );", f"outgoing_host( '{host}' )")
+                self.assertNotEqual(found, "{request}")
+                self.assertEqual(found is None, len(host) > 253)
+                self.assertLess(ms, limit)
+
+    def test_cost_of_masking_a_message(self):
+        for text in (*self.MARKS, "\ufdfa", "\u00e9"):
+            with self.subTest(text):
+                ms, _, found = self.cost(f"$_POST = array( 'x' => substr( str_repeat( \"{text}\", 21000 ), 0, 63000 ) );", "mask_message( 'Client Dupont unknown' )")
+                self.assertEqual(found, "Client Dupont unknown")
+                self.assertLess(ms, 300)
+
+    def test_cost_of_comparing_correspondents(self):
+        mailer = ("foreach ( array( 'PHPMailer', 'Exception' ) as $file ) { require_once ABSPATH . WPINC . \"/PHPMailer/$file.php\"; }"
+                  "$GLOBALS['phpmailer'] = new \\PHPMailer\\PHPMailer\\PHPMailer( true ); $GLOBALS['phpmailer']->addAddress( 'b@example.com' );")
+        run = "names_a_correspondent( $text, array( 'b@example.com' ) )"
+        for text in (*self.MARKS, "a", "a@", "@a"):
+            with self.subTest(text):
+                self.assertLess(self.cost(f"{mailer} $text = substr( str_repeat( \"{text}\", 65000 ), 0, 63000 ) . ' @';", run)[0], 300)
+        # The name of the sender, which a contact form often lets the visitor choose.
+        for name in (*self.MARKS, "@a", "a "):
+            with self.subTest(name):
+                ms = self.cost(f"{mailer} $text = str_repeat( 'b ', 32000 ); $GLOBALS['phpmailer']->FromName = substr( str_repeat( \"{name}\", 60000 ), 0, 60000 );", run)[0]
+                self.assertLess(ms, 300)
 
     def test_encoded_host_sent_by_the_visitor(self):
         name = "jane-doe.example"

@@ -548,7 +548,7 @@ namespace CentralObservabilityConnector {
 		memory_reset_peak_usage();
 	}
 	$by_values = array();
-	foreach ( array( 'none' => array(), 'expanding' => array( str_repeat( "\u{FDFA} ", 16000 ) ), 'symbols' => array_map( fn( int $n ): string => str_repeat( '-', 28 ) . $n, range( 100, 599 ) ), 'words' => array( $words ), 'same start' => $same, 'twins' => $twin, 'accents' => $accents, 'variants' => $variants, 'pieces' => $pieces ) as $name => $known ) {
+	foreach ( array( 'none' => array(), 'expanding' => array( str_repeat( "\u{FDFA} ", 16000 ) ), 'marks' => array( str_repeat( "\u{F73}", 21000 ) ), 'mixed marks' => array( str_repeat( "\u{20D0}\u{1DCE}", 10500 ) ), 'symbols' => array_map( fn( int $n ): string => str_repeat( '-', 28 ) . $n, range( 100, 599 ) ), 'words' => array( $words ), 'same start' => $same, 'twins' => $twin, 'accents' => $accents, 'variants' => $variants, 'pieces' => $pieces ) as $name => $known ) {
 		foreach ( array( $ordinary, ...$texts ) as $n => $text ) {
 			$best = INF;
 			for ( $k = 0; $k < 5; $k++ ) { // The best of five, to set aside the noise of the machine.
