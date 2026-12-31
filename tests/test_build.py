@@ -66,7 +66,8 @@ class Build(unittest.TestCase):
                     shutil.copytree(ROOT / name, copy / name)
                 for name in (f"{SLUG}.php", "uninstall.php", "readme.txt", "LICENSE"):
                     shutil.copy(ROOT / name, copy)
-                r = subprocess.run([str(copy / "bin/build.sh")], capture_output=True, text=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(pathlib.Path(d).parent)})
+                environment = {**os.environ, "GIT_CEILING_DIRECTORIES": str(pathlib.Path(d).parent)}
+                r = subprocess.run([str(copy / "bin/build.sh")], capture_output=True, text=True, env=environment)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("needs a clone", r.stderr)
                 self.assertEqual(list((copy / "dist").glob("*")), [])
