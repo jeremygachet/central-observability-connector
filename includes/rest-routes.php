@@ -37,6 +37,7 @@ const CORE_REST_SEGMENTS = array(
 		'block-patterns',
 		'menu-locations',
 		'font-collections',
+		'global-styles', // A post type that older versions do not declare as visible in the REST API.
 		'icons',
 		'icon-collections',
 		'view-config',
