@@ -15,7 +15,8 @@ Bug reports and pull requests are welcome. For a large change, please open an is
 ## Tests
 
 You need Docker, Python 3.12 or later, Git, `rsync` and `zip`. Work in a clone, not in a downloaded
-archive: the zip only contains files that Git tracks. `git add` a new one first.
+archive: the zip only contains files that Git tracks. `git add` a new one first. The clone needs the tag `v0.1.0`: a test
+pulls with the first collector.
 
 ```sh
 python3 -m unittest discover -s tests -p test_collector.py   # collector alone, 30 seconds

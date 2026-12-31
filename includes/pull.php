@@ -219,6 +219,8 @@ function prepare_pull( array $status, int $after ): array {
  *
  * Two simultaneous requests can finish writing out of order: reading stops before any row less than five seconds old, so
  * that a number still being written is never skipped. A date in the future (corrected clock) does not block.
+ * The page also stops at 1 KB per row asked, after one row at least: a collector refuses a page that is too large, and would
+ * then ask for the same one for ever.
  *
  * @param string $stream     Name of the stream.
  * @param int    $after      Last number received by the collector.
@@ -246,7 +248,12 @@ function read_page( string $stream, int $after, int $checkpoint, int $limit ): ?
 			break;
 		}
 		if ( str_starts_with( $row->data, '{"' ) ) {
-			$page['body'] .= '{"event_id":"' . $stream . '-' . $row->id . '",' . substr( $row->data, 1 ) . "\n";
+			$line = '{"event_id":"' . $stream . '-' . $row->id . '",' . substr( $row->data, 1 ) . "\n";
+			if ( $page['count'] && strlen( $page['body'] ) + strlen( $line ) > 1024 * $limit ) {
+				$page['more'] = true;
+				break;
+			}
+			$page['body'] .= $line;
 			++$page['count'];
 		}
 		$page['cursor']     = (int) $row->id;

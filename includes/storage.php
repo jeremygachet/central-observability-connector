@@ -12,6 +12,7 @@ defined( 'ABSPATH' ) || exit;
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own table, which a cache would make wrong.
 
 const HIGHEST_MAX_ROWS = 200000; // Beyond, counting the rows would slow down some visits.
+const MAX_ROW_BYTES    = 3500; // Collectors discard a line above 4,096 bytes, and the pull adds the event number.
 
 /** Name of the buffer table. */
 function table(): string {
@@ -128,6 +129,31 @@ function new_stream(): string {
 }
 
 /**
+ * One event as text, ASCII only, which spares wpdb a query about the character set. An event that is too large loses the end
+ * of its stack, then its messages, the one of the fatal error last. Empty if it cannot be written as JSON.
+ *
+ * @param array<string, mixed> $event Event to store.
+ */
+function encode_event( array $event ): string {
+	$json = (string) wp_json_encode( $event, JSON_UNESCAPED_SLASHES );
+	$size = strlen( $json );
+	while ( $size > MAX_ROW_BYTES ) {
+		if ( count( $event['fatal_stack'] ?? array() ) > 1 ) {
+			array_pop( $event['fatal_stack'] );
+		} else {
+			$messages = array_intersect( array( 'mail_message', 'warning_message', 'fatal_message' ), array_keys( $event ) );
+			if ( ! $messages ) {
+				break; // Every other field is short.
+			}
+			unset( $event[ reset( $messages ) ] );
+		}
+		$json = (string) wp_json_encode( $event, JSON_UNESCAPED_SLASHES );
+		$size = strlen( $json );
+	}
+	return $json;
+}
+
+/**
  * Adds one or more rows in a single write; failed logins are counted on the first one.
  * To be called inside with_short_waits(), which has just checked the connection.
  *
@@ -140,8 +166,8 @@ function insert_events( array $events, int $ts_ms, int $failed_logins = 0 ): int
 	global $wpdb;
 	$values = array();
 	foreach ( $events as $event ) {
-		$json = wp_json_encode( $event, JSON_UNESCAPED_SLASHES ); // ASCII only, which spares wpdb a query about the character set.
-		if ( ! $json ) {
+		$json = encode_event( $event );
+		if ( '' === $json ) {
 			return 0;
 		}
 		array_push( $values, $ts_ms, $json, $values ? 0 : min( 65535, $failed_logins ) );
