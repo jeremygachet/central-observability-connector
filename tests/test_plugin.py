@@ -20,7 +20,8 @@ UPLOADS = f"wp-content/uploads/{SLUG}"
 DAY = 86400
 BASE_FIELDS = {"schema_version", "@timestamp", "event_name", "method", "route", "status", "duration_ms", "db_queries", "memory_peak_mb", "fatal"}
 OTHER_FIELDS = {"fatal_type", "fatal_class", "fatal_file", "fatal_line", "threat", "ip_reputation", "attempts",
-                "fatal_stack", "cron_hook", "cron_errors", "mail_failures"}
+                "fatal_stack", "cron_hook", "cron_errors", "mail_failures",
+                "http_calls", "http_calls_failed", "http_calls_ms", "http_call_host", "http_call_ms", "http_call_error"}
 OUR_OPTIONS = "SELECT option_name, option_value FROM wp_options WHERE option_name LIKE '%centobs%'"
 visit = Browser()
 
@@ -147,6 +148,9 @@ class Privacy(unittest.TestCase):
         for error in ("test_exception", "test_missing_function", "test_late", "test_deep"):
             visit(f"/?{error}=very-secret-token", headers=headers)
         visit("/?test_mail=1", headers=headers)
+        for call in ("refused", "closed", "dns", "tls", "blocked", "invalid", "address"):
+            visit(f"/?test_call={call}", headers=headers)
+        visit("/?test_call=chosen&test_call_host=confidential.example.com", headers=headers)
         found = events(before)
         self.assertGreaterEqual(len(found), 20)
         self.assertLessEqual(set().union(*found), BASE_FIELDS | OTHER_FIELDS)
@@ -374,6 +378,102 @@ class Background(unittest.TestCase):
         self.assertEqual((e["mail_failures"], e["fatal"]), (2, False))
         for text in ("jane", "example.com", "secret"):
             self.assertNotIn(text, json.dumps(e))
+
+
+class OutgoingCalls(unittest.TestCase):
+    FIELDS = ("http_calls", "http_calls_failed", "http_call_host", "http_call_error")
+
+    def call(self, kinds, more="", *a, **k):
+        e = recorded(f"/?test_call={kinds}{more}", *a, **k)[1]
+        self.assertFalse(e["fatal"])
+        for text in ("jane", "secret", "token", "server.php"):
+            self.assertNotIn(text, json.dumps(e))
+        return e
+
+    def summary(self, *a, **k):
+        e = self.call(*a, **k)
+        return tuple(e.get(name) for name in self.FIELDS)
+
+    def test_good_calls(self):
+        e = self.call("good,good")
+        self.assertEqual((e["http_calls"], e["http_calls_failed"]), (2, 0))
+        self.assertTrue(0 < e["http_calls_ms"] < 1000)
+        self.assertEqual([name for name in e if name.startswith("http_call_")], [])  # Neither failed nor slow: no host.
+
+    def test_kinds_of_failure(self):
+        cases = {"refused": ("web", "503"), "closed": ("db", "connect"), "dns": ("nowhere.invalid", "dns"), "tls": ("web", "tls"),
+                 "blocked": ("blocked.example", "blocked"), "invalid": (None, "other"), "timeout": ("web", "timeout"), "address": ("ip", "connect")}
+        for kind, (host, error) in cases.items():
+            with self.subTest(kind):
+                self.assertEqual(self.summary(kind), (1, 1, host, error))
+
+    def test_slow_call(self):
+        e = self.call("slow,good")
+        self.assertEqual(tuple(e.get(name) for name in self.FIELDS), (2, 0, "web", None))
+        self.assertTrue(1100 <= e["http_call_ms"] <= e["http_calls_ms"] < 5000)
+
+    def test_worst_call(self):
+        # A failure matters more than a slow answer, whatever the order.
+        for kinds in ("slow,closed,good", "closed,slow"):
+            e = self.call(kinds)
+            self.assertEqual((e["http_calls_failed"], e["http_call_host"], e["http_call_error"]), (1, "db", "connect"))
+            self.assertLess(e["http_call_ms"], 1000)
+            self.assertGreater(e["http_calls_ms"], 1100)
+        # Then the slowest of the failures.
+        self.assertEqual(self.summary("closed,timeout,refused"), (3, 3, "web", "timeout"))
+
+    def test_calls_not_counted(self):
+        # WordPress starts WP-Cron without waiting, and another plugin can answer instead of the network.
+        for kinds in ("nonblocking", "answered", "nonblocking,answered"):
+            self.assertEqual(set(self.call(kinds)), BASE_FIELDS)
+        self.assertEqual(self.summary("answered,good,nonblocking"), (1, 0, None, None))
+
+    def test_host_sent_by_the_visitor(self):
+        name = "jane-doe.invalid"
+        hidden = (1, 1, "{request}", "dns")
+        self.assertEqual(self.summary("chosen", "&test_call_host=" + name), hidden)
+        self.assertEqual(self.summary("chosen", "&test_call_host=" + name.upper()), hidden)
+        self.assertEqual(self.summary("chosen", "&test_call_host=" + "".join(f"%{ord(c):02x}" for c in name)), hidden)
+        self.assertEqual(self.summary("chosen", data={"test_call_host": name}), hidden)
+        self.assertEqual(self.summary("json", data=json.dumps({"host": name}).replace("j", "\\u006a").encode(), headers={"Content-Type": "application/json"}), hidden)
+        for headers in ({"Cookie": "a=nowhere.invalid"}, {"Referer": "https://nowhere.invalid/x"}, {"X-Any": "nowhere.invalid"}):
+            self.assertEqual(self.summary("dns", headers=headers), hidden)
+        # A visitor who sends too much does not switch the protection off.
+        self.assertEqual(self.summary("dns", data={"x": "y" * 1100000}), hidden)
+        # Part of another name.
+        self.assertEqual(self.summary("closed", "&x=mydb")[2], "db")
+
+    def test_host_as_recorded(self):
+        ip = ("203.0.113.77", "203.0.113.77.", "[2001:db8::7]", "3405803853", "0xcb007147", "0xCB.0.0x71.0x4d", "203.0.113.0x4d", "0313.0.0161.0115", "203.29005", "1.0x")
+        cases = {
+            **dict.fromkeys(ip, "ip"), "API.Example.com": "api.example.com", "api.example.com.": "api.example.com", "s3.eu-west-3.amazonaws.com": "s3.eu-west-3.amazonaws.com",
+            "203.0.113.77.nip.io": "{redacted}.{redacted}.{redacted}.{redacted}.nip.io", "client-12345.example.com": "{redacted}.example.com",
+            "9f8e7d6c5b4a39281706abcdef.example.com": "{redacted}.example.com", "abcdefabcdefabcdef1.example.com": "{redacted}.example.com",
+            "a" * 41 + ".example.com": "{redacted}.example.com", "a" * 64 + ".example.com": None, "a_b.example.com": "a_b.example.com",
+            "bücher.example": None, "ex%61mple.com": None, "a..b": None, "": None, "a b.com": None, ".".join(["1"] * 60) + ".com": None,
+        }
+        found = json.loads(php(f"echo wp_json_encode( array_map( fn( $h ) => outgoing_host( $h ), json_decode( <<<'E'\n{json.dumps(list(cases))}\nE ) ) );"))
+        self.assertEqual(dict(zip(cases, found)), cases)
+
+    def test_own_host_is_shown(self):
+        # Every visitor sends it, and it says nothing about them.
+        self.assertEqual(php("add_filter( 'option_home', fn() => 'https://shop.example.com/a' ); $_SERVER['HTTP_REFERER'] = 'https://shop.example.com/';"
+                             "echo outgoing_host( 'shop.example.com' );"), "shop.example.com")
+
+    def test_database_time(self):
+        self.assertNotIn("db_ms", recorded("/")[1])
+        wp("config", "set", "SAVEQUERIES", "true", "--raw")
+        try:
+            time.sleep(3)
+            e = recorded("/")[1]
+            self.assertTrue(0 < e["db_ms"] <= e["duration_ms"], e)
+            # Query Monitor adds its own keys to each query. Another plugin may leave anything there.
+            for queries, expected in (("array( array( 'SELECT 1', 0.25, 'f', 1.5, array(), 'trace' => 1, 'result' => 2 ), array( 'SELECT 2', 0.5 ) )", {"db_ms": 750}),
+                                      ("array( 'x', array( 'SELECT 1' ), array( 'SELECT 1', 'y' ), array( 'SELECT 1', -5 ) )", {"db_ms": 0}), ("array()", []), ("null", [])):
+                self.assertEqual(json.loads(php(f"$wpdb->queries = {queries}; echo wp_json_encode( database_time() );")), expected)
+        finally:
+            wp("config", "delete", "SAVEQUERIES")
+            time.sleep(3)
 
 
 class Threats(unittest.TestCase):

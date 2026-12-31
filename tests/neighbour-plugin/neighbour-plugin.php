@@ -43,6 +43,31 @@ class Test_Talkative_Exception extends Exception {
 		return $this->getMessage();
 	}
 }
+/** Outgoing calls. "web" is the container itself. The visitor names the kind of call, not the host, except with "test_call_host". */
+function test_calls( $kinds ) {
+	$server = '/wp-content/plugins/neighbour-plugin/server.php?email=jane.doe@example.com&token=secret-message&';
+	$calls  = array(
+		'good'        => "http://web{$server}status=200",
+		'slow'        => "http://web{$server}ms=1100",
+		'refused'     => "http://web{$server}status=503",
+		'closed'      => 'http://db:9/secret-message',
+		'dns'         => 'http://secret-user:secret-message@nowhere.invalid/secret-message',
+		'timeout'     => "http://web{$server}ms=3000",
+		'tls'         => 'https://web:80/secret-message',
+		'blocked'     => 'http://blocked.example/secret-message',
+		'invalid'     => 'secret-message',
+		'nonblocking' => 'http://db:9/secret-message',
+		'answered'    => 'http://answered.example/secret-message',
+		'address'     => 'http://127.0.0.1:9/secret-message',
+		'chosen'      => 'http://' . wp_unslash( $_REQUEST['test_call_host'] ?? '' ) . ':9/',
+		'json'        => 'http://' . ( json_decode( file_get_contents( 'php://input' ) )->host ?? '' ) . ':9/',
+	);
+	foreach ( explode( ',', $kinds ) as $kind ) {
+		'blocked' === $kind && define( 'WP_HTTP_BLOCK_EXTERNAL', true );
+		wp_remote_get( $calls[ $kind ], array( 'timeout' => 'timeout' === $kind ? 1 : 5, 'blocking' => 'nonblocking' !== $kind ) );
+	}
+}
+add_filter( 'pre_http_request', fn( $previous, $args, $url ) => str_contains( $url, 'answered.example' ) ? new WP_Error( 'test', 'secret-message' ) : $previous, 10, 3 );
 function test_deep( $secret, $more ) {
 	if ( ! $more ) {
 		throw new DomainException( 'secret-message' );
@@ -119,6 +144,9 @@ add_action( 'init', function () {
 		ini_set( 'zend.exception_string_param_max_len', '15' );
 		register_shutdown_function( fn() => print 'argument ' . ( str_contains( error_get_last()['message'], "test_deep('secret-argument'" ) ? 'shown' : 'hidden' ) );
 		test_deep( 'secret-argument', 14 );
+	}
+	if ( isset( $_GET['test_call'] ) ) {
+		test_calls( $_GET['test_call'] );
 	}
 	if ( isset( $_GET['test_mail'] ) ) {
 		for ( $i = 0; $i < (int) $_GET['test_mail']; $i++ ) {
