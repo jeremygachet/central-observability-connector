@@ -1,0 +1,236 @@
+<?php
+/**
+ * The buffer table (creation, writing, cleanup) and the plugin's folder.
+ *
+ * @package CentralObservabilityConnector
+ */
+
+namespace CentralObservabilityConnector;
+
+defined( 'ABSPATH' ) || exit;
+
+// phpcs:disable WordPress.DB.DirectDatabaseQuery -- the plugin's own table, which a cache would make wrong.
+// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- only the table name, built from $wpdb->prefix.
+// phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter -- same reason.
+
+const HIGHEST_MAX_ROWS = 200000; // Beyond, counting the rows would slow down some visits.
+
+/** Name of the buffer table. */
+function table(): string {
+	return $GLOBALS['wpdb']->prefix . 'centobs_events';
+}
+
+/** Current time in milliseconds. */
+function now_ms(): int {
+	return (int) ( microtime( true ) * 1000 );
+}
+
+/**
+ * Whether a table exists. Not blocked by a lock.
+ *
+ * @param string $table Table name.
+ */
+function table_exists( string $table ): bool {
+	global $wpdb;
+	return $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+}
+
+/** Whether the table has all its columns. */
+function table_is_sound(): bool {
+	global $wpdb;
+	$suppressed = $wpdb->suppress_errors( true );
+	$result     = $wpdb->query( 'SELECT id, ts_ms, data, failed_logins FROM ' . table() . ' LIMIT 0' );
+	$wpdb->suppress_errors( $suppressed );
+	return false !== $result;
+}
+
+/** Folder of the plugin, inside uploads: the IP list file and the pause marker. */
+function data_dir(): string {
+	static $folder = null;
+	if ( null === $folder ) {
+		$uploads = (string) wp_get_upload_dir()['basedir'];
+		// Some plugins move uploads to remote storage, which every page would then have to read.
+		$uploads = wp_is_stream( $uploads ) ? WP_CONTENT_DIR . '/uploads' : $uploads;
+		$folder  = $uploads . '/central-observability-connector';
+	}
+	return $folder;
+}
+
+/** Creates the table, or adds what is missing. */
+function create_table(): void {
+	global $wpdb;
+	require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+	dbDelta(
+		'CREATE TABLE ' . table() . " (
+		id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+		ts_ms bigint(20) unsigned NOT NULL,
+		data text NOT NULL,
+		failed_logins smallint(5) unsigned NOT NULL DEFAULT 0,
+		PRIMARY KEY  (id),
+		KEY ts_ms (ts_ms)
+		) " . $wpdb->get_charset_collate()
+	);
+}
+
+/** Deletes every row and gives the numbering a new name, as it may restart from zero. To be called inside with_short_waits(). */
+function empty_buffer(): bool {
+	global $wpdb;
+	$table = table();
+	if ( ! table_exists( $table ) ) {
+		return true;
+	}
+	if ( false === $wpdb->query( "TRUNCATE TABLE $table" ) ) {
+		// TRUNCATE needs the DROP privilege, which some hosts do not grant.
+		if ( last_query_hit_a_lock() || false === $wpdb->query( "DELETE FROM $table" ) ) {
+			return false;
+		}
+	}
+	new_stream();
+	return true;
+}
+
+/**
+ * Deletes the rows older than $before_ms when the plugin is stopped, and with_short_waits() therefore not usable.
+ * After a switch to multisite, the table keeps the prefix of the main site.
+ *
+ * @param int $before_ms Date in milliseconds.
+ * @return bool False if a table could not be cleaned.
+ */
+function empty_tables_without_guard( int $before_ms ): bool {
+	global $wpdb;
+	$suppressed = $wpdb->suppress_errors( true );
+	$wpdb->query( 'SET SESSION lock_wait_timeout = 1, SESSION innodb_lock_wait_timeout = 1' );
+	$done = true;
+	foreach ( array_unique( array( $wpdb->prefix, $wpdb->base_prefix ) ) as $prefix ) {
+		$table = $prefix . 'centobs_events';
+		if ( table_exists( $table ) ) {
+			$done = false !== $wpdb->query( $wpdb->prepare( "DELETE FROM $table WHERE ts_ms < %d", $before_ms ) ) && $done;
+		}
+	}
+	$wpdb->query( 'SET SESSION lock_wait_timeout = DEFAULT, SESSION innodb_lock_wait_timeout = DEFAULT' );
+	$wpdb->suppress_errors( $suppressed );
+	return $done;
+}
+
+/**
+ * Names the current series of numbers. The name changes when numbering restarts (new installation, restored backup),
+ * which tells the collector to read everything again. Empty if it could not be saved.
+ */
+function new_stream(): string {
+	$stream = bin2hex( random_bytes( 8 ) );
+	return update_option( 'centobs_stream', $stream, false ) ? $stream : '';
+}
+
+/**
+ * Adds one or more rows in a single write; failed logins are counted on the first one.
+ * To be called inside with_short_waits(), which has just checked the connection.
+ *
+ * @param array<int, array<string, mixed>> $events        Events to store.
+ * @param int                              $ts_ms         Date in milliseconds.
+ * @param int                              $failed_logins Failed logins of this request.
+ * @return int Number of the first row, or 0 on failure.
+ */
+function insert_events( array $events, int $ts_ms, int $failed_logins = 0 ): int {
+	global $wpdb;
+	$values = array();
+	foreach ( $events as $event ) {
+		$json = wp_json_encode( $event, JSON_UNESCAPED_SLASHES ); // ASCII only, which spares wpdb a query about the character set.
+		if ( ! $json ) {
+			return 0;
+		}
+		array_push( $values, $ts_ms, $json, $values ? 0 : min( 65535, $failed_logins ) );
+	}
+	$rows = implode( ', ', array_fill( 0, count( $events ), '(%d, %s, %d)' ) );
+	// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders -- $rows only holds placeholders, one group per event.
+	if ( ! $wpdb->query( $wpdb->prepare( 'INSERT INTO ' . table() . " (ts_ms, data, failed_logins) VALUES $rows", $values ) ) ) {
+		pause_if_locked();
+		return 0;
+	}
+	return (int) $wpdb->insert_id;
+}
+
+/** Number of rows to keep. An absurd value (zero, negative, text) would delete everything: it is ignored. */
+function max_rows(): int {
+	$wanted = defined( 'CENTOBS_MAX_ROWS' ) ? CENTOBS_MAX_ROWS : null;
+	$wanted = is_int( $wanted ) || is_string( $wanted ) ? filter_var( $wanted, FILTER_VALIDATE_INT ) : false;
+	return false === $wanted || $wanted < 1 ? DEFAULT_MAX_ROWS : min( $wanted, HIGHEST_MAX_ROWS );
+}
+
+/** Cleans up after one write in a hundred, at random: row numbers cannot be used, some servers count in steps of 2 or more. */
+function clean_up_sometimes(): void {
+	if ( 1 === random_int( 1, 100 ) ) {
+		clean_up( 2 );
+	}
+}
+
+/** Date in milliseconds before which rows are too old. */
+function oldest_kept_ms(): int {
+	return now_ms() - RETENTION_DAYS * DAY_IN_SECONDS * 1000;
+}
+
+/** Daily task, for sites without visits or pulls. */
+function run_cleanup_task(): void {
+	if ( ! is_paused() ) {
+		with_short_waits( fn() => clean_up( 1000 ) );
+	}
+}
+
+/** The same task while the plugin is stopped by an incompatibility. */
+function clean_up_while_stopped(): void {
+	empty_tables_without_guard( oldest_kept_ms() );
+}
+
+/**
+ * Newest row in excess of the ceiling, or 0. Rows are counted, as numbers have gaps, but only when the numbers show
+ * that the ceiling may be exceeded.
+ *
+ * @param int $first Lowest number.
+ * @param int $last  Highest number.
+ */
+function newest_row_in_excess( int $first, int $last ): int {
+	global $wpdb;
+	$table = table();
+	if ( $last - $first < max_rows() ) {
+		return 0;
+	}
+	$excess = (int) $wpdb->get_var( "SELECT COUNT(*) FROM $table" ) - max_rows();
+	return $excess > 0 ? (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM $table ORDER BY id LIMIT 1 OFFSET %d", $excess - 1 ) ) : 0;
+}
+
+/**
+ * Deletes, in small batches, what is older than the retention or above the ceiling. The very last row always stays, so that
+ * numbering never restarts from zero. To be called inside with_short_waits(); stops at the first lock.
+ *
+ * @param int $batches Highest number of batches of 1,000 rows.
+ */
+function clean_up( int $batches ): void {
+	global $wpdb;
+	$table = table();
+	$range = $wpdb->get_row( "SELECT MIN(id) AS low, MAX(id) AS high FROM $table" );
+	if ( ! $range || null === $range->high ) { // Empty, missing or locked.
+		pause_if_locked();
+		return;
+	}
+	$last    = (int) $range->high;
+	$excess  = newest_row_in_excess( (int) $range->low, $last );
+	$old     = oldest_kept_ms();
+	$future  = now_ms() + HOUR_IN_SECONDS * 1000; // Written while the clock was ahead: these rows would never get old.
+	$queries = array(
+		$wpdb->prepare( "DELETE FROM $table WHERE (ts_ms < %d OR ts_ms > %d) AND id < %d LIMIT 1000", $old, $future, $last ),
+		$wpdb->prepare( "DELETE FROM $table WHERE id <= %d AND id < %d LIMIT 1000", $excess, $last ),
+	);
+	for ( $i = 0; $i < $batches; $i++ ) {
+		$deleted = 0;
+		foreach ( $queries as $query ) {
+			$rows = $wpdb->query( $query ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- prepared just above.
+			if ( false === $rows ) {
+				pause_if_locked();
+				return;
+			}
+			$deleted += (int) $rows;
+		}
+		if ( ! $deleted ) {
+			break;
+		}
+	}
+}
