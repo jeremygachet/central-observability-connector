@@ -158,6 +158,8 @@ namespace CentralObservabilityConnector {
 				hides( array( substr( $name, 1 ) ), $text, array( "%$name" ) );
 			}
 		}
+		expect( 'LIKE {request}% failed', 'LIKE %Beatrice% failed', array( 'Beatrice' ) );
+		expect( 'LIKE {request}% failed', 'LIKE %5Dupont% failed', array( 'Dupont' ) ); // "%5D" is a real character: the name is only in the text as written.
 		foreach ( array( 'Zo%C3%A9', 'Zo%c3%a9', 'Zo%25C3%25A9', 'Zo%E9', 'Zoe%CC%81', '%5A%6F%65' ) as $written ) {
 			hides( array( 'zo', '%5a' ), "Client $written unknown", array( "Zo\u{E9}" ) );
 		}
@@ -187,6 +189,7 @@ namespace CentralObservabilityConnector {
 		expect( 'Value {request} refused', 'Value a<b&c refused', array( 'a<b&c' ) );
 		expect( 'Value {request} refused', 'Value a&lt;b&amp;c refused', array( 'a<b&c' ) );
 		expect( 'Password {request} refused', 'Password !$-a%? refused', array( '!$-a%?' ) ); // No word in it.
+		expect( 'Password {request} refused', 'Password $\\-!? refused', array( addslashes( '$\\-!?' ) ) ); // As WordPress adds slashes.
 		expect( 'x', 'x', array( 'x' ) ); // One character is ignored.
 		$without_accents = true;
 		expect( $bare ? null : 'Client {request} unknown', "Client Andr\u{E9} unknown", array( "Andr\u{E9}" ) );
@@ -229,6 +232,8 @@ namespace CentralObservabilityConnector {
 			"near 's order', 12, Dupont!)' at line 1",
 			"near 'x') OR name = Dupont) LIMIT 1' at line 1",
 			"near 'x' and ' Dupont",
+			"near 'a 'b' c,'Dupont",
+			"near 'a 'b' c ' Dupont",
 			"near 'x':'(Dupont",
 			"near 'd'Dupont' at line 1",
 			"Compte d'Dupont' inconnu",
@@ -371,6 +376,8 @@ namespace CentralObservabilityConnector {
 		}
 		request( get: array( 'a' => new \ArrayObject( array( 'Dupont' ) ) ) );
 		check( null === known_request_values( '' ), 'an object cannot be read for certain' );
+		request( get: array( 'a' => new \Exception( 'Dupont' ) ) );
+		check( null === known_request_values( '' ), 'an object is not converted to text, which would run its code' );
 		request( get: array( 'n' => '12', 'b' => true, 'c' => null ) );
 		check( array( '12' ) === known_request_values( '' ), 'numeric text stays text' );
 		request( array( 'REQUEST_URI' => '/wp-admin/post.php', 'HTTP_HOST' => 'shop.example', 'HTTP_ACCEPT' => 'text/html' ) );
@@ -485,7 +492,7 @@ namespace CentralObservabilityConnector {
 	printf( "Worst call: %.2f ms (%s). Memory of the worst call, at most: %.1f MB\n", $worst[0], $worst[1], $memory / 1048576 );
 	echo 'Worst per kind of values, in ms: ', show( $by_values ), "\n";
 	printf( "Ordinary message, 64 KB of values: %.2f ms\n", $usual );
-	// Measured on a machine doing other work: 8 to 12 ms and 17 to 30 ms. The limits are far above: they catch a slow pattern, not a busy machine.
+	// Measured on a machine doing other work: 7 to 12 ms and 16 to 43 ms. The limits are far above: they catch a slow pattern, not a busy machine.
 	// The interpreted regex engine is about three times slower; few servers use it.
 	$factor = ini_get( 'pcre.jit' ) ? 1 : 3;
 	if ( $usual >= 40 * $factor || $worst[0] >= 80 * $factor ) {
