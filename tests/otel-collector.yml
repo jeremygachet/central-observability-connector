@@ -1,0 +1,21 @@
+# Tested by tests/test_opentelemetry.py. In real use, replace the "file" exporter by yours.
+receivers:
+  otlp_json_file:
+    include: [/data/example.jsonl, /data/example.jsonl.1]  # The second one holds lines written just before a rotation.
+    start_at: beginning  # The default, "end", misses what is already in the file.
+    force_flush_period: 0s  # Never read half a line: after a crash, collector.py removes it and writes it again.
+    storage: file_storage  # Goes on from the same place after a restart.
+    include_file_name: false
+exporters:
+  file:
+    path: /data/received.jsonl
+    append: true
+extensions:
+  file_storage:
+    directory: /data/offsets
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs:
+      receivers: [otlp_json_file]
+      exporters: [file]
