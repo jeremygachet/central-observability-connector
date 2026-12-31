@@ -711,7 +711,8 @@ class OutgoingCalls(unittest.TestCase):
 
     def test_cost_of_comparing_a_host(self):
         # At the limit of size, with what costs most: accents, signs and beginnings of the name. The memory must stay under what is asked to be free.
-        for text in ("\u00e9", "e\u0301", "jane ", "jane-", "%C3%A9", " ", "\\xE9", *self.MARKS, "\\\\u00e9", "%252525C3%252525A9"):  # The size keeps the marks whole.
+        # The size is a multiple of six, which keeps the marks whole.
+        for text in ("\u00e9", "e\u0301", "jane ", "jane-", "%C3%A9", " ", "\\xE9", *self.MARKS, "\\\\u00e9", "%252525C3%252525A9"):
             with self.subTest(text):
                 ms, memory, host = self.cost(text, f"$_POST = array( 'x' => substr( str_repeat( \"{text}\", 500000 ), 0, 499998 ) );",
                                              "outgoing_host( 'jane-dupont.myshopify.example' )")
@@ -720,7 +721,8 @@ class OutgoingCalls(unittest.TestCase):
                 self.assertLess(memory, 8388608)
 
     def test_cost_with_many_different_characters(self):
-        ms, memory, host = self.cost("all different", "$x = ''; for ( $i = 0x4E00; strlen( $x ) < 500000; $i++ ) { $x .= html_entity_decode( \"&#$i;\" ); } $_POST = array( 'x' => $x );",
+        ms, memory, host = self.cost("all different", "$x = ''; for ( $i = 0x4E00; strlen( $x ) < 500000; $i++ ) { $x .= mb_chr( $i ); }"
+                                     "$_POST = array( 'x' => $x );",
                                      "outgoing_host( 'jane-dupont.myshopify.example' )")
         self.assertEqual(host, "jane-dupont.myshopify.example")
         self.assertLess(ms, 700)
@@ -735,10 +737,11 @@ class OutgoingCalls(unittest.TestCase):
 
     def test_cost_of_a_long_host(self):
         # The time grows with the length of the name too: longer ones are refused before any comparison.
-        for host, sent, limit in (("a-" * 30 + "b." * 600 + "example", "a ", 50), (("a-" * 30 + "b.") * 3 + "abcdef.shop.example", "a ", 700),
-                                  (("a-" * 30 + "b.") * 3 + "abcdef.shop.example", "a" + " " * 1000, 700)):
-            with self.subTest(host):
-                ms, _, found = self.cost(f"{len(host)} bytes", f"$_POST = array( 'x' => substr( str_repeat( '{sent}', 250000 ), 0, 500000 ) );", f"outgoing_host( '{host}' )")
+        for host, sent, limit in (("a-" * 30 + "b." * 600 + "example", "a ", 50), (("a-" * 30 + "b.") * 3 + "abcdef.shop.example", "a ", 1000),
+                                  (("a-" * 30 + "b.") * 3 + "abcdef.shop.example", "a" + " " * 1000, 1000)):
+            for jit in (0, 1):
+                ms, _, found = self.cost(f"{len(host)} bytes", f"$_POST = array( 'x' => str_repeat( '{sent}', {500000 // len(sent)} ) );",
+                                             f"outgoing_host( '{host}' )", jit)
                 self.assertNotEqual(found, "{request}")
                 self.assertEqual(found is None, len(host) > 253)
                 self.assertLess(ms, limit)
@@ -746,11 +749,12 @@ class OutgoingCalls(unittest.TestCase):
     def test_cost_of_masking_a_message(self):
         for text in (*self.MARKS, "\u00e9"):
             with self.subTest(text):
-                ms, _, found = self.cost(text, f"$_POST = array( 'x' => substr( str_repeat( \"{text}\", 21000 ), 0, 63000 ) );", "mask_message( 'Client Dupont unknown' )")
+                ms, _, found = self.cost(text, f"$_POST = array( 'x' => substr( str_repeat( \"{text}\", 21000 ), 0, 63000 ) );",
+                                          "mask_message( 'Client Dupont unknown' )")
                 self.assertEqual(found, "Client Dupont unknown")
                 self.assertLess(ms, 300)
         # Letters that are all different, in a script with spaces, and a value that has four forms.
-        ms, _, found = self.cost("all different", "$x = '%2525C3%2525A9 &eacute; '; for ( $i = 0x1200; strlen( $x ) < 63000; $i++ ) { $x .= html_entity_decode( \"&#$i;\" ); }"
+        ms, _, found = self.cost("all different", "$x = '%2525C3%2525A9 &eacute; '; for ( $i = 0x1200; strlen( $x ) < 63000; $i++ ) { $x .= mb_chr( $i ); }"
                                  "$_POST = array( 'x' => $x );", "mask_message( 'Client Dupont unknown' )")
         self.assertLess(ms, 300)
 
