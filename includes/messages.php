@@ -156,7 +156,8 @@ function char_count( string $text ): int {
  * grows with the square of the number of marks in a row, and 60 KB can take 8 seconds. A byte that is not UTF-8 counts as a character.
  *
  * @param string   $text   Text.
- * @param callable $change Gives the replacement of one character.
+ * @param callable $change Gives the replacement of one character, or null for one that stays and need not be remembered: thousands
+ *                         of these would leave no room for the others.
  * @throws \UnexpectedValueException After an error of the regex engine.
  */
 function change_characters( string $text, callable $change ): string {
@@ -165,10 +166,10 @@ function change_characters( string $text, callable $change ): string {
 		'/[\xC2-\xDF][\x80-\xBF]|[\xE0-\xEF][\x80-\xBF]{2}|[\xF0-\xF4][\x80-\xBF]{3}|[\x80-\xFF]/',
 		function ( array $m ) use ( &$known, $change ): string {
 			$new = $known[ $m[0] ] ?? $change( $m[0] );
-			if ( count( $known ) < CACHED_CHARACTERS ) {
+			if ( null !== $new && count( $known ) < CACHED_CHARACTERS ) {
 				$known[ $m[0] ] = $new;
 			}
-			return $new;
+			return $new ?? $m[0];
 		},
 		$text
 	);
@@ -184,8 +185,8 @@ function change_characters( string $text, callable $change ): string {
  * @param string $text Text.
  */
 function without_accents( string $text ): string {
-	// Slow for a text with thousands of different characters. From U+3000 on, there are many, and none becomes a letter from a to z.
-	return change_characters( $text, fn( string $character ): string => strlen( $character ) > 1 && $character >= "\xE3" ? $character : remove_accents( $character, 'en_US' ) );
+	// remove_accents() is slow, and only useful for these. What is not valid UTF-8 gives false, and goes there too.
+	return change_characters( $text, fn( string $character ): ?string => 0 === preg_match( '~[\p{Latin}\p{Sc}]~u', $character ) ? null : remove_accents( $character, 'en_US' ) );
 }
 
 /**

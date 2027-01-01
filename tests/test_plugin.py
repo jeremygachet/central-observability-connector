@@ -712,7 +712,7 @@ class OutgoingCalls(unittest.TestCase):
     def test_cost_of_comparing_a_host(self):
         # At the limit of size, with what costs most: accents, signs and beginnings of the name. The memory must stay under what is asked to be free.
         # The size is a multiple of six, which keeps the marks whole.
-        for text in ("\u00e9", "e\u0301", "jane ", "jane-", "%C3%A9", " ", "\\xE9", *self.MARKS, "\\\\u00e9", "%252525C3%252525A9"):
+        for text in ("\u00e9", "e\u0301", "jane ", "jane-", "%C3%A9", " ", "\\xE9", "\u0281", "\\xF7", *self.MARKS, "\\\\u00e9", "%252525C3%252525A9"):
             with self.subTest(text):
                 ms, memory, host = self.cost(text, f"$_POST = array( 'x' => substr( str_repeat( \"{text}\", 500000 ), 0, 499998 ) );",
                                              "outgoing_host( 'jane-dupont.myshopify.example' )")
@@ -721,13 +721,19 @@ class OutgoingCalls(unittest.TestCase):
                 self.assertLess(memory, 8388608)
 
     def test_cost_with_many_different_characters(self):
-        # The end is decoded several times: everything is compared again each time.
-        ms, memory, host = self.cost("all different", "$x = ''; for ( $i = 0x0800; strlen( $x ) < 499000; $i++ ) { $x .= mb_chr( $i ); }"
-                                     "$_POST = array( 'x' => $x . '%25252541' );",
-                                     "outgoing_host( 'jane-dupont.myshopify.example' )")
-        self.assertEqual(host, "jane-dupont.myshopify.example")
-        self.assertLess(ms, 700)
-        self.assertLess(memory, 8388608)
+        nested = "%252525C3%252525A9 "  # Decoded several times: everything is compared again each time.
+        cases = {
+            "all different": "for ( $i = 0x0800; strlen( $x ) < 499000; $i++ ) { $x .= mb_chr( $i ); }",
+            "below U+3000": "while ( strlen( $x ) < 470000 ) { for ( $i = 0x80; $i < 0x3000; $i++ ) { $x .= mb_chr( $i ); } }",
+            # What is remembered is full before the character that comes back.
+            "then one": "for ( $i = 0x370; $i < 0x370 + 4200; $i++ ) { $x .= mb_chr( $i ); } $x .= str_repeat( mb_chr( 0xE9 ), 240000 );",
+        }
+        for name, code in cases.items():
+            with self.subTest(name):
+                ms, memory, host = self.cost(name, f"$x = '{nested}'; {code} $_POST = array( 'x' => $x );", "outgoing_host( 'jane-dupont.myshopify.example' )")
+                self.assertEqual(host, "jane-dupont.myshopify.example")
+                self.assertLess(ms, 900)
+                self.assertLess(memory, 8388608)
         # No accent is missed among the characters that are not looked at.
         self.assertEqual(php("for ( $i = 0x80; $i < 0x110000; $i++ ) { $c = (string) mb_chr( $i );"
                              "$plain = remove_accents( $c, 'en_US' );"
