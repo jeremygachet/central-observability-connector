@@ -79,7 +79,7 @@ msgstr ""
 msgid "Back to the plugins"
 msgstr ""
 
-#: includesull.php:96
+#: includes/pull.php:96
 msgid "The table is missing or locked."
 msgstr ""
 
