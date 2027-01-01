@@ -44,8 +44,8 @@ PUT wordpress-events
 
 ## B. OpenTelemetry Collector
 
-Start `collector.py` as in [OpenTelemetry](opentelemetry.md), and read that page first: the settings of the receiver are explained there. Only the
-`transform` processor and the exporter are new:
+Start `collector.py` as in [OpenTelemetry](opentelemetry.md), and read that page first: the settings of the receiver are explained there.
+Only the `transform` processor and the exporter are new:
 
 ```yaml
 receivers:
@@ -62,6 +62,8 @@ processors:
 exporters:
   elasticsearch:
     endpoints: ["https://elasticsearch.example.com:9200"]
+    user: wordpress-events
+    password: ${env:ELASTIC_PASSWORD}
     logs_dynamic_id:
       enabled: true
     retry:
@@ -88,12 +90,19 @@ service:
 - The `transform` line gives each document the identifier `<site>/<event_id>`. A repeated event is then refused, and the Collector logs an
   error `version_conflict_engine_exception`: it is already stored, nothing is lost. This works within the current index of the data stream: a
   repeat that comes after a rollover is stored again.
+- `ELASTIC_PASSWORD` comes from the environment of the Collector, so that the password is not written in the configuration. The account must
+  be allowed to create and write the data stream `logs-generic.otel-default`.
+- **Check that account before you start.** In our test, an Elasticsearch that refused the whole request (401, 404, 500, 503) was asked again,
+  and nothing was lost. But when it accepts the request and refuses each event (403, for example an account that may not write), **the events
+  are lost**: the Collector logs `failed to index document` and goes on. Set an alert on these words. To send everything in the files again,
+  stop the Collector, correct the account, empty the `offsets` folder and start it: what is already stored is refused, not repeated.
 - `max_retries`: with the default, 2, events are given up soon after Elasticsearch stops answering.
 - `queue_size`: with the default, 10, our Collector only stored 140 events in the first two minutes. With 10000, it stored 6,000 in
   less than 30 seconds.
 
 Tested with version 0.167.0 of the Collector and Elasticsearch 9.6.0, security turned off, on the events of a real WordPress: first read,
 new events, file renamed while the Collector runs and while it is stopped, restart, Collector killed while Elasticsearch did not answer, and
-`offsets` folder lost. Every event was stored exactly once.
+`offsets` folder lost. Every event was stored exactly once. The refusals, and the sending of the account, were tested with a small server that
+imitates Elasticsearch.
 
 Elasticsearch and Filebeat are trademarks of Elasticsearch B.V. This project is not affiliated with or endorsed by Elastic.

@@ -6,8 +6,9 @@ Bug reports and pull requests are welcome. For a large change, please open an is
 
 - Code, comments, messages and commits are in English. French is an extra: `README.fr.md` and the translation in `languages/`.
 - Write the test first, and see it fail.
-- **Never recorded:** page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token, submitted
-  content. No field may hold them, whatever the options. The text of an error is the only place where one can slip through: hence the next rule.
+- **Never recorded:** page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token,
+  submitted content. No field may hold them, whatever the options. The text of an error is the only place where one can slip through: hence
+  the next rule.
 - **What can say something about a person is an option, off by default**, that no update turns on, with a text next to the checkbox and in the
   privacy text. The text of an error always goes through `mask_message()`. Never call this a guarantee: it lets some names through, and
   `tests/message-cases.php` lists its known limits.
@@ -42,7 +43,17 @@ composer analyse   # PHPStan
 ruff check .
 ```
 
-The CI also runs [Plugin Check](https://wordpress.org/plugins/plugin-check/).
+[Plugin Check](https://wordpress.org/plugins/plugin-check/), on the disposable WordPress:
+
+```sh
+KEEP=1 TESTS=test_plugin.Settings tests/run.sh   # installs the plugin and leaves the site running
+cd tests
+docker compose exec -T cli wp plugin install plugin-check --activate
+docker compose exec -T cli wp plugin check central-observability-connector --include-experimental
+docker compose down -v && rm .env
+```
+
+Nothing runs by itself on GitHub: run all of this before you propose a change.
 
 ## Translations
 
@@ -58,4 +69,8 @@ Then complete `languages/central-observability-connector-fr_FR.po` and run it ag
 
 1. Change the version in `central-observability-connector.php` (twice), `collector/collector.py`, `readme.txt` and `CHANGELOG.md`. A test
    compares them. Then run `bin/translations.sh`, which copies it.
-2. Push a tag `v<version>`. The workflow runs the whole CI, then builds the zip and its checksum, and creates a draft release.
+2. Run everything above: the tests on the default WordPress, on `WP_IMAGE=6.5-php8.1-apache` (the lowest versions supported) and with
+   `DB_IMAGE=mysql:8.4`, `test_opentelemetry.py`, the static checks and Plugin Check.
+3. Commit, then put the tag `v<version>` on that commit and push both.
+4. Run `bin/build.sh` on that commit. It writes `dist/central-observability-connector.zip` and its checksum, `.zip.sha256`.
+5. Create the release on GitHub from the tag, with these two files, without renaming them: the README links to the zip by its name.

@@ -29,12 +29,12 @@ Shared hosting rarely lets you install a monitoring agent. This plugin measures 
 They are off after an installation, and an update never turns them on.
 
 * Count PHP warnings: how many for each request, file and line of the first one.
-* Record the text of error messages: e-mail and IP addresses, links, file paths, quoted text, long codes and numbers, and what the visitor sent are masked first. This is not a guarantee: a message can still contain a name read from your database, such as "Customer Smith not found".
-* Record administrator logins: date and time, without the name.
+* Record the text of error messages: e-mail and IP addresses, links, file paths, quoted text, long codes and numbers, and what the visitor sent are masked first. This is not a guarantee: a message can still contain a name read from your database, such as "Customer Smith not found", or from an uploaded file, or the name of a form field.
+* Record administrator logins: date and time, without the name and, if you use the list of malicious addresses, whether the address is on it.
 
 **What it never records**
 
-Page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token, submitted content. The address, the IP address and the browser name are compared in memory, then forgotten. The text of error messages is not recorded either, unless you turn its option on. So the plugin works without personal data by default.
+Page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token, submitted content. The page address and the browser name are compared in memory with descriptions of attacks, then forgotten. So is the IP address, with the list of malicious addresses, only if you turn that list on. The text of error messages is not recorded either, unless you turn its option on. So the plugin works without personal data by default.
 
 Technical names chosen by your developers can appear: post types, namespaces of REST routes, theme and plugin folders, PHP files, exception classes, scheduled tasks, and servers that your site calls.
 
@@ -101,11 +101,11 @@ If a proxy or CDN receives HTTPS and talks to the site in HTTP, WordPress does n
 
 = Can an error message reveal personal data? =
 
-Not by default: the text of messages is not recorded. If you turn the option on, what looks personal is masked first, but this cannot be guaranteed: a name or a postal address read from your database has no shape that can be recognised. Turn it on only if your privacy policy allows it. Unticking the box stops new messages; those already stored are deleted after about three days, and stay in your monitoring system as long as you decide.
+Not by default: the text of messages is not recorded. If you turn the option on, what looks personal is masked first, but this cannot be guaranteed: a name or a postal address read from your database or from an uploaded file has no shape that can be recognised. Turn it on only if your privacy policy allows it. Unticking the box stops new messages; those already stored are deleted after about three days, and stay in your monitoring system as long as you decide.
 
 = How long are the measurements kept? =
 
-They are deleted at the first cleanup after 3 days. Cleanup runs at each pull, once a day by WP-Cron, and after one write in a hundred. A site without visits, pulls or WP-Cron keeps them longer. The very last row always stays until a newer one is written. The table also holds 50,000 rows at most, between two cleanups; change this with `define( 'CENTOBS_MAX_ROWS', 20000 );` in wp-config.php (200,000 at most).
+They are deleted at the first cleanup after 3 days. Cleanup runs at each pull, once a day by WP-Cron, and after one write in a hundred. A site without visits, pulls or WP-Cron keeps them longer. The very last row always stays until a newer one is written. Each cleanup also brings the table back to 50,000 rows at most: it can hold more between two cleanups. Change this number with `define( 'CENTOBS_MAX_ROWS', 20000 );` in wp-config.php (200,000 at most).
 
 = What happens when I deactivate or delete the plugin? =
 

@@ -29,7 +29,8 @@ Three kinds of text are used below:
 - **message**: the text of an error, masked by the plugin, only if the option for messages is on. 1 to 300 characters, on one line,
   removed if invalid: also when it holds a control or invisible format character, a lone surrogate, or a recognised shape of e-mail
   address, link or IPv4 address. These shapes are a second barrier, not a guarantee, and IPv6 addresses are not looked for.
-  The plugin hides the values that the visitor sent; the names of the fields are not compared.
+  The plugin hides the values that the visitor sent. It does not compare the names of form fields, nor the content of uploaded files, only
+  their names.
 - **version**: 40 characters at most, letters, digits, `_ . + ~ -`.
 
 ## `request`: one request handled by PHP
@@ -59,7 +60,7 @@ Three kinds of text are used below:
 | `http_calls` | integer | Blocking outgoing HTTP calls made with the functions of WordPress, not directly with cURL; 1,000,000 at most |
 | `http_calls_failed` | integer | Of these, failed or answered with 400 or more; 1,000,000 at most |
 | `http_calls_ms` | number | Time spent in these calls, 86,400,000 at most |
-| `http_call_host` | text | Host of the worst call (a failure first, then the slowest), only if it failed or took 1 second or more. Lower case, 253 characters at most; labels of `a-z 0-9 _ -` or `{redacted}`; `ip` for an IP address; the last label is never a number, decimal or hexadecimal (`0x…`); `{request}` for a host sent by the visitor, a part of one (`api.example.com` after `example.com`), or one built from a value sent (`jane-doe.example.com` after `jane-doe`, `Jane Doe` or `jané_doe`, but not after `janedoe` or `jane-doe-shop`: every part but the last two is compared, except words such as `www` or `api`; letters written out in another way are not recognised: `joerg-mueller` for "Jörg Müller"), for a request too large to be compared, and for every host during an XML-RPC request. Only the current request is compared: a host given earlier, and called later by WP-Cron, is recorded. Removed if invalid |
+| `http_call_host` | text | Host of the worst call (a failure first, then the slowest), only if it failed or took 1 second or more. Lower case, 253 characters at most; labels of `a-z 0-9 _ -` or `{redacted}`; `ip` for an IP address; the last label is never a number, decimal or hexadecimal (`0x…`); `{request}` for a host sent by the visitor, a part of one (`api.example.com` after `example.com`), or one built from a value sent (`jane-doe.example.com` after `jane-doe`, `Jane Doe` or `jané_doe`, but not after `janedoe` or `jane-doe-shop`: every part but the last two is compared, except words such as `www` or `api`. Not hidden: `smith.com` after `Smith`, as the last two parts are only compared as a whole, and `v2.api.example.com` after `example.com`, as only one level of subdomain is recognised; letters written out in another way are not recognised: `joerg-mueller` for "Jörg Müller"), for a request too large to be compared, and for every host during an XML-RPC request. Only the current request is compared: a host given earlier, and called later by WP-Cron, is recorded. Removed if invalid |
 | `http_call_ms` | number | Duration of that call, 86,400,000 at most |
 | `http_call_error` | text | If that call failed: `timeout`, `dns`, `connect`, `tls`, `blocked`, `other`, or the status code from 400 (`"503"`) |
 | `mail_failures` | integer | E-mails that WordPress could not hand over, 1,000,000 at most |
