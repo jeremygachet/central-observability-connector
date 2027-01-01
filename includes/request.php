@@ -10,11 +10,167 @@ namespace CentralObservabilityConnector;
 
 defined( 'ABSPATH' ) || exit;
 
+const MAX_KEPT_MESSAGE   = 65536; // Bytes. The text of a warning or of a failed e-mail waits in memory for the end of the request: above, it is not kept.
+const MAX_CORRESPONDENTS = 50;
+const MAX_DOMAIN_BYTES   = 253;
+
 const HTTP_METHODS = array( 'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS' );
 
 /** WordPress offers the name that was tried; it is deliberately not asked for. */
 function count_failed_login(): void {
 	++Request_State::$failed_logins;
+}
+
+/** Whether the text of errors is recorded. Off by default: the masking cannot recognise everything. */
+function records_messages(): bool {
+	return '1' === (string) get_option( 'centobs_error_messages', '0' );
+}
+
+/**
+ * The text of an error as a field, masked. Empty if the option is off or if nothing can be shown for certain. The masking takes a
+ * few milliseconds: only to be called for a text that is going to be recorded.
+ *
+ * @param string      $name Name of the field.
+ * @param string|null $text Text as PHP or WordPress gave it.
+ * @return array<string, string>
+ */
+function message_field( string $name, ?string $text ): array {
+	$message = null !== $text && records_messages() ? mask_message( $text ) : null;
+	return null === $message ? array() : array( $name => $message );
+}
+
+/**
+ * Counts an e-mail that could not be handed over. WordPress also offers its subject and content, deliberately not asked for.
+ *
+ * @param mixed $error A \WP_Error.
+ */
+function count_mail_failure( $error = null ): void {
+	++Request_State::$mail_failures;
+	if ( Request_State::$mail_failures > 1 || ! $error instanceof \WP_Error || ! records_messages() ) {
+		return;
+	}
+	$text = $error->get_error_message();
+	$data = $error->get_error_data();
+	// @phpstan-ignore function.alreadyNarrowedType (another plugin can put anything there)
+	if ( is_string( $text ) && strlen( $text ) <= MAX_KEPT_MESSAGE && ! names_a_correspondent( $text, is_array( $data ) ? $data['to'] ?? null : null ) ) {
+		Request_State::$mail_message = $text;
+	}
+}
+
+/**
+ * Whether a text repeats a name or a domain of the e-mail outside an address: mail servers answer "user jane.doe unknown", which
+ * has no recognisable shape. WordPress only gives the recipients: the sender, the copies, the reply address and the login of the
+ * mail server are read from its mailer. All of them are only compared, never recorded. In doubt, the answer is yes.
+ *
+ * @param string $text       Text of the error.
+ * @param mixed  $recipients One address or several, as "Jane Doe <jane.doe@example.com>".
+ */
+function names_a_correspondent( string $text, $recipients ): bool {
+	$mailer     = $GLOBALS['phpmailer'] ?? null;
+	$recipients = is_string( $recipients ) ? explode( ',', $recipients ) : $recipients;
+	if ( ! $mailer instanceof \PHPMailer\PHPMailer\PHPMailer || ! is_array( $recipients ) || array_filter( $recipients, 'is_string' ) !== $recipients ) {
+		return true;
+	}
+	$used = array_merge( $mailer->getToAddresses(), $mailer->getCcAddresses(), $mailer->getBccAddresses(), array_values( $mailer->getReplyToAddresses() ) );
+	if ( ! $mailer->getToAddresses() || count( $recipients ) > MAX_CORRESPONDENTS || count( $used ) > MAX_CORRESPONDENTS ) {
+		return true;
+	}
+	foreach ( $mailer->getToAddresses() as $to ) {
+		if ( false === stripos( implode( ' ', $recipients ), $to[0] ) ) {
+			return true; // The mailer still holds another e-mail.
+		}
+	}
+	try {
+		$names = array_filter( array_merge( $recipients, array( $mailer->From, $mailer->FromName, $mailer->Sender, $mailer->Username ), ...$used ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- names chosen by PHPMailer.
+		$all   = implode( ' ', $names );
+		// A form can let the visitor choose the name of the sender, and each domain is searched in the whole text.
+		if ( strlen( $all ) > KNOWN_BYTES || substr_count( $all, '@' ) > 5 * MAX_CORRESPONDENTS ) {
+			return true;
+		}
+		// Addresses go first: they are always masked. Same limits of a word as in shape_spans(). Only from the start of a word: trying
+		// again from each of its letters would take a time that grows with the square of its length.
+		$text  = fold( ' ' . replace_or_fail( '/(?<![^\s<>(),@])[^\s<>(),@]*+@[^\s<>(),]++/u', ' ', $text ) );
+		$words = folded_words( $text );
+		foreach ( $names as $name ) {
+			foreach ( matches_or_fail( '/@([^\s<>@]++)/u', $name ) as $m ) {
+				if ( strlen( $m[1][0] ) > MAX_DOMAIN_BYTES || found_or_fail( '/(?<![\p{L}\p{N}])' . preg_quote( fold( $m[1][0] ), '/' ) . '(?![\p{L}\p{N}])/u', $text ) ) {
+					return true;
+				}
+			}
+			$person = replace_or_fail( '/@[^@]*$/D', '', $name );
+			foreach ( '' === $person ? array() : array_intersect_key( folded_words( $person ), $words ) as $word => $unused ) {
+				if ( char_count( (string) $word ) > 1 ) {
+					return true;
+				}
+			}
+		}
+	} catch ( \Throwable $e ) {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Counts a scheduled task that WordPress could not reschedule or remove. A task that fails both ways counts once: the two
+ * errors then follow each other.
+ *
+ * @param mixed $error Unused.
+ * @param mixed $hook  Name of the task.
+ * @param mixed $event Its schedule and arguments, only compared.
+ */
+function count_cron_error( $error, $hook = '', $event = null ): void {
+	static $previous = null;
+	if ( array( $hook, $event ) === $previous ) {
+		return;
+	}
+	$previous = array( $hook, $event );
+	++Request_State::$cron_errors;
+	Request_State::$cron_hook ??= task_name( $hook );
+}
+
+/**
+ * Name of a scheduled task. What looks like an identifier is redacted: every part with a digit when the name has four digits or
+ * more, even far apart ("call_06_a_12"), or a long mixture of letters and digits.
+ *
+ * @param mixed $hook Name of the hook.
+ */
+function task_name( $hook ): string {
+	if ( ! is_string( $hook ) || ! preg_match( '#^[A-Za-z0-9_./-]{1,80}$#D', $hook ) ) {
+		return 'other';
+	}
+	$many = preg_match( '/(?:\d\D*){4}/', $hook );
+	$name = (string) preg_replace_callback(
+		'#[A-Za-z0-9]*\d[A-Za-z0-9]*(?:[_./-][A-Za-z0-9]*\d[A-Za-z0-9]*)*|[A-Za-z]{41,}#',
+		fn( $m ) => $many || strlen( $m[0] ) >= 16 ? '{redacted}' : $m[0],
+		$hook
+	);
+	return '' === $name || strlen( $name ) > 80 ? 'other' : $name;
+}
+
+/**
+ * Name of the scheduled task that a fatal error has just stopped, or null. WordPress leaves its hook at the bottom of the
+ * list of current hooks. An error elsewhere in wp-cron.php leaves another one there ("init"): the variable of its loop tells them
+ * apart, and tasks only start once "wp_loaded" is over. With ALTERNATE_WP_CRON, the loop runs inside a function: no name then.
+ */
+function stopped_task(): ?string {
+	$hook = $GLOBALS['wp_current_filter'][0] ?? null;
+	return wp_doing_cron() && did_action( 'wp_loaded' ) && null !== $hook && 'wp_loaded' !== $hook && ( $GLOBALS['hook'] ?? null ) === $hook ? task_name( $hook ) : null;
+}
+
+/**
+ * What failed without anybody seeing it: scheduled tasks and e-mails. Empty on an ordinary request.
+ *
+ * @param bool $fatal Whether the request ended in a fatal error. A plain exit() in a task also leaves its hook in the list.
+ * @return array<string, int|string>
+ */
+function background_failures( bool $fatal ): array {
+	return array_filter(
+		array(
+			'mail_failures' => min( 1000000, Request_State::$mail_failures ),
+			'cron_hook'     => ( $fatal ? stopped_task() : null ) ?? Request_State::$cron_hook,
+			'cron_errors'   => min( 1000000, Request_State::$cron_errors ),
+		)
+	) + message_field( 'mail_message', Request_State::$mail_message );
 }
 
 /** Entry points recognised without looking at the main query, or null. */
@@ -66,67 +222,6 @@ function route_model(): string {
 		return post_type_exists( $type ) ? 'page:' . sanitize_key( $type ) : 'page';
 	}
 	return $query->is_home() || $query->is_archive() ? 'archive' : 'other';
-}
-
-/** Runs first on "shutdown", before another plugin can replace the last PHP error. */
-function remember_fatal_error(): void {
-	Request_State::$fatal ??= describe_fatal_error( error_get_last() );
-}
-
-/**
- * Type, class, file and line of a fatal error. The message is never kept, as it may contain personal data.
- *
- * @param array{type: int, message: string, file: string, line: int}|null $error Result of error_get_last().
- * @return array<string, mixed>|null
- */
-function describe_fatal_error( ?array $error ): ?array {
-	$types = array(
-		E_ERROR             => 'E_ERROR',
-		E_PARSE             => 'E_PARSE',
-		E_CORE_ERROR        => 'E_CORE_ERROR',
-		E_COMPILE_ERROR     => 'E_COMPILE_ERROR',
-		E_USER_ERROR        => 'E_USER_ERROR',
-		E_RECOVERABLE_ERROR => 'E_RECOVERABLE_ERROR',
-	);
-	if ( ! $error || ! isset( $types[ $error['type'] ] ) ) {
-		return null;
-	}
-	$fields = array(
-		'fatal'      => true,
-		'fatal_type' => $types[ $error['type'] ],
-	);
-	// PHP writes "Uncaught", then the exception as text. That usually starts with the class, but a class that redefines
-	// __toString() can put its message there: only the name of an exception class already loaded is kept.
-	// An exception thrown while handling another one comes last, after "Next", but the file and line are its own: no class then.
-	if ( E_ERROR === $error['type'] && ! str_contains( $error['message'], "\n\nNext " ) && preg_match( '/^Uncaught ([A-Za-z_][\w\\\\]{0,99})(?=[:@\s])/', $error['message'], $m )
-		&& class_exists( $m[1], false ) && is_subclass_of( $m[1], \Throwable::class ) ) {
-		$fields['fatal_class'] = ( new \ReflectionClass( $m[1] ) )->getName();
-	}
-	return $fields + array(
-		'fatal_file' => relative_code_file( $error['file'] ),
-		'fatal_line' => (int) $error['line'],
-	);
-}
-
-/**
- * Path relative to wp-content or WordPress, revealing nothing else about the server.
- *
- * @param string $file Full path.
- */
-function relative_code_file( string $file ): string {
-	$file = wp_normalize_path( $file );
-	foreach ( array( WP_CONTENT_DIR, ABSPATH ) as $root ) {
-		$root = trailingslashit( wp_normalize_path( $root ) );
-		if ( str_starts_with( $file, $root ) ) {
-			// Outside the code (cache, uploads), a file name may come from a visitor. Some plugins keep such folders inside their own.
-			if ( preg_match( '#^((?:plugins|themes|mu-plugins|wp-includes|wp-admin)/[\w./-]{1,180}\.php|[\w-]{1,60}\.php)#', substr( $file, strlen( $root ) ), $m )
-				&& ! str_contains( $m[1], '..' ) && ! preg_match( '#/(?:cache|tmp|uploads)/#', $m[1] ) ) {
-				return $m[1];
-			}
-			return 'other';
-		}
-	}
-	return 'outside';
 }
 
 /**
@@ -186,18 +281,25 @@ function measurements( ?array $fatal ): array {
 			'memory_peak_mb' => round( memory_get_peak_usage( true ) / 1048576, 1 ),
 			'fatal'          => false,
 		),
-		$fatal ?? array()
+		$fatal ?? array(),
+		warnings(),
+		background_failures( null !== $fatal ),
+		outgoing_calls(),
+		database_time()
 	);
 }
 
 /**
- * The events of the current request: "request", and "login_failed" if a login failed.
+ * The events of the current request: "request", then what else happened. WP-CLI commands only give the changes made to the site.
  *
  * @param array<string, mixed>|null $fatal Description of the fatal error, if any.
  * @param int                       $ts_ms Date in milliseconds.
  * @return array<int, array<string, mixed>>
  */
 function build_events( ?array $fatal, int $ts_ms ): array {
+	if ( is_wp_cli() ) {
+		return change_events( $ts_ms );
+	}
 	$measurements = measurements( $fatal );
 	$threat       = '0' === (string) get_option( 'centobs_detect_threats', '1' ) ? null : detect_threat();
 	$reputation   = ip_reputation( (string) filter_var( server_value( 'REMOTE_ADDR' ), FILTER_VALIDATE_IP ) );
@@ -209,7 +311,15 @@ function build_events( ?array $fatal, int $ts_ms ): array {
 			'attempts' => min( 65535, Request_State::$failed_logins ),
 		) + $reputation;
 	}
-	return $events;
+	if ( Request_State::$admin_login ) {
+		$events[] = event_header( 'admin_login', $ts_ms ) + array( 'route' => $measurements['route'] ) + $reputation;
+	}
+	return array_merge( $events, change_events( $ts_ms ) );
+}
+
+/** Whether this is a WP-CLI command. */
+function is_wp_cli(): bool {
+	return defined( 'WP_CLI' ) && WP_CLI;
 }
 
 /**
@@ -225,7 +335,7 @@ function record_request(): void {
 	set_error_handler( fn() => true ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- keeps our own warnings out of the site; restored below.
 	try {
 		$fatal = Request_State::$fatal ?? describe_fatal_error( $last_error );
-		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || ( Request_State::$pull_served && ! $fatal ) || Request_State::$stopped || is_paused() ) {
+		if ( ( is_wp_cli() && ! Request_State::$changes ) || ( Request_State::$pull_served && ! $fatal ) || Request_State::$stopped || is_paused() ) {
 			return;
 		}
 		$ts_ms  = now_ms();

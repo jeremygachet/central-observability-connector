@@ -2,6 +2,7 @@
 import hashlib
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -71,6 +72,16 @@ class Build(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("needs a clone", r.stderr)
                 self.assertEqual(list((copy / "dist").glob("*")), [])
+
+    def test_french_is_complete(self):
+        text = (ROOT / f"languages/{SLUG}-fr_FR.po").read_text()
+        self.assertNotIn("#, fuzzy", text)
+        self.assertNotRegex(text, r'msgstr ""\n(?!")')
+        known = lambda content: set(re.findall(r'^msgid "(.+)"$', content, re.M))
+        self.assertEqual(known((ROOT / f"languages/{SLUG}.pot").read_text()), known(text))
+        code = "".join(f.read_text() for f in [ROOT / "uninstall.php", *(ROOT / "includes").glob("*.php")])
+        for single in re.findall(r"_(?:_|e)\( '((?:[^'\\]|\\.)*)', 'central-observability-connector'", code):
+            self.assertIn(single.replace("\\'", "'").replace('"', '\\"'), known(text))
 
     def test_versions_agree(self):
         main, readme = (ROOT / f"{SLUG}.php").read_text(), (ROOT / "readme.txt").read_text()

@@ -14,9 +14,10 @@
  * Domain Path:       /languages
  *
  * Never recorded: page address, parameters, slug, search terms, IP address, browser, referrer, cookies,
- * user name, e-mail, token, submitted content, text of error messages. The request address, the IP address and the
- * browser name are only compared in memory; the name of the matching category is kept. Any change must keep
- * this rule (see the Privacy class in tests/test_plugin.py).
+ * user name, e-mail, token, submitted content. The request address, the IP address and the browser name are only
+ * compared in memory; the name of the matching category is kept. The text of errors is only recorded if its option
+ * is on, and goes through mask_message() first. Any change must keep this rule (see the Privacy class in
+ * tests/test_plugin.py).
  *
  * @package CentralObservabilityConnector
  */
@@ -27,7 +28,7 @@ defined( 'ABSPATH' ) || exit;
 
 const VERSION          = '0.1.0';
 const EVENT_SCHEMA     = 1; // Version of docs/event-format.md, sent in every event.
-const DB_SCHEMA        = 1; // Increase when the table or the default options change.
+const DB_SCHEMA        = 2; // Increase when the table or the default options change.
 const RETENTION_DAYS   = 3;
 const DEFAULT_MAX_ROWS = 50000; // About 13 MB. Change with CENTOBS_MAX_ROWS in wp-config.php.
 
@@ -42,7 +43,12 @@ require __DIR__ . '/includes/threats.php';
 require __DIR__ . '/includes/ip-lookup.php';
 require __DIR__ . '/includes/ip-list.php';
 require __DIR__ . '/includes/rest-routes.php';
+require __DIR__ . '/includes/messages.php';
+require __DIR__ . '/includes/fatal-errors.php';
+require __DIR__ . '/includes/outgoing.php';
+require __DIR__ . '/includes/warnings.php';
 require __DIR__ . '/includes/request.php';
+require __DIR__ . '/includes/site-changes.php';
 require __DIR__ . '/includes/site-state.php';
 require __DIR__ . '/includes/pull.php';
 
@@ -57,6 +63,9 @@ if ( null !== incompatibility() ) {
 	return;
 }
 
+original_request( true );
+watch_warnings();
+
 add_action( 'init', __NAMESPACE__ . '\\check_schema', 0, 0 );
 add_action( 'centobs_update_ip_list', __NAMESPACE__ . '\\run_ip_list_task', 10, 0 );
 add_action( 'centobs_cleanup', __NAMESPACE__ . '\\run_cleanup_task', 10, 0 );
@@ -64,7 +73,24 @@ add_action( 'centobs_cleanup', __NAMESPACE__ . '\\run_cleanup_task', 10, 0 );
 // WordPress registers its own shutdown function first, so this one runs after the "shutdown" action.
 register_shutdown_function( __NAMESPACE__ . '\\record_request' );
 add_action( 'shutdown', __NAMESPACE__ . '\\remember_fatal_error', PHP_INT_MIN );
+add_action( 'set_current_user', __NAMESPACE__ . '\\remember_user', 10, 0 );
 add_action( 'wp_login_failed', __NAMESPACE__ . '\\count_failed_login', 10, 0 );
+add_action( 'wp_mail_failed', __NAMESPACE__ . '\\count_mail_failure' );
+add_action( 'cron_reschedule_event_error', __NAMESPACE__ . '\\count_cron_error', 10, 3 );
+add_action( 'cron_unschedule_event_error', __NAMESPACE__ . '\\count_cron_error', 10, 3 );
+add_filter( 'pre_http_request', __NAMESPACE__ . '\\start_outgoing_call', PHP_INT_MAX );
+add_action( 'http_api_debug', __NAMESPACE__ . '\\count_outgoing_call', 10, 5 );
+add_action( 'add_user_role', __NAMESPACE__ . '\\note_role', 10, 2 );
+add_action( 'activated_plugin', __NAMESPACE__ . '\\note_plugin_activated' );
+add_action( 'deactivated_plugin', __NAMESPACE__ . '\\note_plugin_deactivated' );
+add_action( 'deleted_plugin', __NAMESPACE__ . '\\note_plugin_deleted', 10, 2 );
+add_action( 'deleted_theme', __NAMESPACE__ . '\\note_theme_deleted', 10, 2 );
+add_action( 'switch_theme', __NAMESPACE__ . '\\note_theme_switched', 10, 2 );
+add_action( 'upgrader_process_complete', __NAMESPACE__ . '\\note_upgrade', 10, 2 );
+add_action( 'wp_ajax_edit-theme-plugin-file', __NAMESPACE__ . '\\note_file_editor', 0, 0 );
+add_action( 'load-plugin-editor.php', __NAMESPACE__ . '\\note_file_editor', 0, 0 );
+add_action( 'load-theme-editor.php', __NAMESPACE__ . '\\note_file_editor', 0, 0 );
+add_action( 'wp_login', __NAMESPACE__ . '\\note_admin_login', 10, 2 );
 add_filter( 'rest_dispatch_request', __NAMESPACE__ . '\\remember_rest_route', 10, 3 );
 add_filter( 'rest_request_after_callbacks', __NAMESPACE__ . '\\remember_refused_rest_route', 10, 3 );
 add_action( 'rest_api_init', __NAMESPACE__ . '\\open_pull_route', 0, 0 );

@@ -1,6 +1,9 @@
 """Tests of the plugin on a real WordPress. To be run by tests/run.sh."""
+import base64
 import concurrent.futures
 import hashlib
+import html
+import io
 import json
 import pathlib
 import re
@@ -11,15 +14,22 @@ import tempfile
 import time
 import unittest
 import urllib.parse
+import zipfile
 
-from bench import HERE, SLUG, TABLE, URL, Browser, add_rows, compose, count_rows, events, last_id, lock, php, shell, sql, timed, wp
+from bench import HERE, SLUG, TABLE, URL, Browser, add_rows, compose, count_rows, events, last_id, lock, php, shell, sql, test_password, timed, wp
 
 PULL = f"/wp-json/{SLUG}/v1/events"
 SETTINGS = f"/wp-admin/options-general.php?page={SLUG}"
 UPLOADS = f"wp-content/uploads/{SLUG}"
 DAY = 86400
 BASE_FIELDS = {"schema_version", "@timestamp", "event_name", "method", "route", "status", "duration_ms", "db_queries", "memory_peak_mb", "fatal"}
-OTHER_FIELDS = {"fatal_type", "fatal_class", "fatal_file", "fatal_line", "threat", "ip_reputation", "attempts"}
+MESSAGES = {"fatal_message", "warning_message", "mail_message"}
+OTHER_FIELDS = {"fatal_type", "fatal_class", "fatal_file", "fatal_line", "threat", "ip_reputation", "attempts",
+                "fatal_stack", "cron_hook", "cron_errors", "mail_failures",
+                "http_calls", "http_calls_failed", "http_calls_ms", "http_call_host", "http_call_ms", "http_call_error",
+                "warnings", "warning_type", "warning_file", "warning_line", *MESSAGES}
+# Off by default, and read by WordPress with the others at the start of a page: no page pays a query for them.
+OFF = {"centobs_error_messages": "0", "centobs_php_warnings": "0", "centobs_admin_logins": "0"}
 OUR_OPTIONS = "SELECT option_name, option_value FROM wp_options WHERE option_name LIKE '%centobs%'"
 visit = Browser()
 
@@ -29,8 +39,22 @@ def recorded(path, *a, browser=visit, **k):
     before = last_id()
     code = browser(path, *a, **k)[0]
     found = events(before)
-    assert len(found) == 1, f"{path}: {len(found)} event(s) instead of one"
+    assert len(found) == 1, f"{path}: {len(found)} event(s) instead of one: {found}"
     return code, found[0]
+
+
+def multipart(field, value, file=""):
+    """Body and headers of a form that may contain a file."""
+    name = f'name="{field}"' + (f'; filename="{file}"' if file else "")
+    return f"--B\r\nContent-Disposition: form-data; {name}\r\n\r\n{value}\r\n--B--\r\n".encode(), {"Content-Type": "multipart/form-data; boundary=B"}
+
+
+def changes(after):
+    """Site changes recorded since a row, as (change, component, outcome)."""
+    found = [e for e in events(after) if e["event_name"] == "site_change"]
+    for e in found:
+        assert set(e) <= {"schema_version", "@timestamp", "event_name", "change", "component", "outcome"}, e
+    return [(e["change"], e.get("component"), e.get("outcome")) for e in found]
 
 
 def set_token():
@@ -47,6 +71,10 @@ def pull(token, after=0, limit=5000, stream="", header="X-Centobs-Token", **more
 def set_max_rows(value):
     wp("config", "set", "CENTOBS_MAX_ROWS", value, "--raw")
     time.sleep(3)  # PHP keeps the previous wp-config.php in memory for 2 seconds.
+
+
+def loaded_options():
+    return {name: value for name, value in json.loads(php("echo wp_json_encode( wp_load_alloptions() );")).items() if name in OFF}
 
 
 def scheduled():
@@ -128,10 +156,32 @@ class Routes(unittest.TestCase):
 
 class Privacy(unittest.TestCase):
     MARKS = ["jane.doe", "example.com", "very-secret-token", "203.0.113.77", "2001:db8::7", "spy-browser", "referrer.example",
-             "secret-message", "confidential", "cookie-value", "test_absent_function"]
+             "secret-message", "secret-argument", "confidential", "cookie-value", "test_absent_function"]
+    OPTIONS = tuple(OFF)
+
+    def tearDown(self):
+        for option in self.OPTIONS:
+            wp("option", "update", option, "0")
 
     def test_no_sensitive_value_in_the_database(self):
-        q = "?email=jane.doe@example.com&token=very-secret-token&ip=203.0.113.77"
+        found = self.visit_with_sensitive_values()
+        self.assertEqual({e["event_name"] for e in found}, {"request", "login_failed"})
+        self.assertEqual(set().union(*found) & (MESSAGES | {"warnings"}), set())
+
+    def test_no_sensitive_value_with_every_option(self):
+        for option in self.OPTIONS:
+            wp("option", "update", option, "1")
+        # The errors of the neighbour plugin contain some of these words even when nobody sent them: here, the visitor does.
+        found = self.visit_with_sensitive_values("&note=secret-message+test_absent_function")
+        self.assertEqual({e["event_name"] for e in found}, {"request", "login_failed", "admin_login"})
+        self.assertLessEqual(MESSAGES | {"warnings"}, set().union(*found))
+        texts = [e[name] for e in found for name in MESSAGES if name in e]
+        self.assertGreater(len(texts), 6)
+        for text in texts:
+            self.assertIn("{", text)
+
+    def visit_with_sensitive_values(self, more=""):
+        q = "?email=jane.doe@example.com&token=very-secret-token&ip=203.0.113.77" + more
         headers = {"X-Forwarded-For": "203.0.113.77", "Forwarded": "for=2001:db8::7", "User-Agent": "spy-browser",
                    "Referer": "https://referrer.example/?t=very-secret-token", "Cookie": "c=cookie-value",
                    "Authorization": "Bearer very-secret-token", "X-Centobs-Token": "very-secret-token"}
@@ -143,14 +193,22 @@ class Privacy(unittest.TestCase):
             visit(path + q, {"email": "jane.doe@example.com", "pwd": "very-secret-token",
                              "log": "jane.doe", "s": "confidential-word", "action": "very-secret-token"}, headers)
         visit("/?s=confidential-word+jane.doe@example.com", headers=headers)
-        for error in ("test_exception", "test_missing_function", "test_late"):
-            visit(f"/?{error}=very-secret-token", headers=headers)
+        for error in ("test_exception", "test_missing_function", "test_late", "test_deep", "test_talkative", "test_previous", "test_client"):
+            visit(f"/?{error}=very-secret-token{more}", headers=headers)
+        for errors in ("missing", "user", "silenced", "notice,deprecated,user", "storm"):
+            visit(f"/?test_errors={errors}{more}", headers=headers)
+        visit(f"/?test_mail=1{more}", headers=headers)
+        for call in ("refused", "closed", "dns", "tls", "blocked", "invalid", "address"):
+            visit(f"/?test_call={call}{more}", headers=headers)
+        visit("/?test_call=chosen&test_call_host=confidential.example.com", headers=headers)
+        Browser().log_in("test-admin")
         found = events(before)
         self.assertGreaterEqual(len(found), 20)
         self.assertLessEqual(set().union(*found), BASE_FIELDS | OTHER_FIELDS)
         content = sql(f"SELECT data FROM {TABLE}") + sql(OUR_OPTIONS)
-        for mark in self.MARKS:
+        for mark in [*self.MARKS, "test-admin"]:
             self.assertNotIn(mark, content)
+        return found
 
 
 class FatalErrors(unittest.TestCase):
@@ -159,6 +217,58 @@ class FatalErrors(unittest.TestCase):
         self.assertEqual((code, e["status"], e["fatal"]), (500, 500, True))
         self.assertEqual((e["fatal_type"], e["fatal_class"], e["fatal_file"]), ("E_ERROR", "DomainException", "plugins/neighbour-plugin/neighbour-plugin.php"))
         self.assertIsInstance(e["fatal_line"], int)
+        # From the call that failed to the first file.
+        self.assertRegex(e["fatal_stack"][0], r"^wp-includes/class-wp-hook\.php\(\d+\)$")
+        self.assertRegex(e["fatal_stack"][-1], r"^index\.php\(\d+\)$")
+
+    def test_stack_without_arguments(self):
+        before = last_id()
+        self.assertIn("argument shown", visit("/?test_deep=1&test_reader=1")[2])  # PHP did write it in its message.
+        e = events(before)[0]
+        self.assertEqual(len(e["fatal_stack"]), 10)
+        for frame in e["fatal_stack"]:
+            self.assertRegex(frame, r"^plugins/neighbour-plugin/neighbour-plugin\.php\(\d+\)$")
+        self.assertNotIn("secret", json.dumps(e))
+
+    def test_stack_cannot_be_made_up(self):
+        trace = "x\nStack trace:\n#0 /var/www/html/wp-content/plugins/jane-doe/jane.php(12): f()\n#1 /var/www/html/wp-login.php(7): g()\n#2 {main}"
+        stack = recorded("/?test_message=" + urllib.parse.quote(trace))[1]["fatal_stack"]
+        self.assertNotIn("wp-login.php(7)", stack)
+        self.assertRegex(stack[-1], r"^index\.php\(")
+        # Even when PHP writes nothing after the message, a file that does not exist is never recorded.
+        e = recorded("/?test_talkative=" + urllib.parse.quote(trace))[1]
+        self.assertNotIn("jane", json.dumps(e))
+        # Without the place of the error just before it, the stack is not the one PHP writes, even if its files exist.
+        for text in ("x\nStack trace:\n#0 /var/www/html/wp-login.php(7): g()", "x in /x.php:1\nStack trace:\n#0 /var/www/html/wp-login.php(7): g()"):
+            self.assertNotIn("fatal_stack", recorded("/?test_talkative=" + urllib.parse.quote(text))[1])
+        for place in ("", " in /x.php:11", " in /x.php:2", " in /y.php:1", " in /x.php:1 "):
+            self.assertNotIn("fatal_stack", self.describe(1, f"Uncaught DomainException: x{place}\nStack trace:\n#0 /var/www/html/wp-login.php(7): g()"))
+        # Nor is a text that does not come from an exception read as a stack.
+        self.assertNotIn("fatal_stack", self.describe(1, trace))
+        self.assertNotIn("fatal_stack", self.describe(256, "Uncaught " + trace))
+
+    def describe(self, level, message, trace=None):
+        error = {"type": level, "message": message, "file": "/x.php", "line": 1, **({} if trace is None else {"trace": trace})}
+        return json.loads(php(f"echo wp_json_encode( describe_fatal_error( json_decode( <<<'E'\n{json.dumps(error)}\nE, true ) ) );"))
+
+    def test_stack_reads_only_the_frames(self):
+        root = "/var/www/html"
+        shell("mkdir -p wp-content/plugins/neighbour-plugin/cache && touch wp-content/plugins/neighbour-plugin/cache/jane.php")
+        lines = [
+            f"{root}/wp-login.php(12): f('{root}/index.php(5): ')", "[internal function]: g()", "/etc/passwd(3): h()", f"{root}/wp-absent.php(4): i()",
+            f"{root}/wp-content/plugins/neighbour-plugin/cache/jane.php(1): j()", f"{root}/wp-login.php(9) : eval()'d code(1): k()",
+            f"{root}/wp-includes/../wp-login.php(8): l()", f"{root}/wp-login.php(123456789): m()", f"{root}/wp-cron.php(13): n()", "{main}"]
+        text = "Uncaught DomainException: x in /x.php:1\nStack trace:\n" + "\n".join(f"#{n} {line}" for n, line in enumerate(lines)) + "\n  thrown"
+        self.assertEqual(self.describe(1, text)["fatal_stack"], ["wp-login.php(12)", "wp-cron.php(13)"])
+        self.assertNotIn("fatal_stack", self.describe(1, "Uncaught DomainException: x in /x.php:1\nStack trace:\n#0 {main}\n  thrown"))
+
+    def test_stack_given_by_php_8_5(self):
+        # Memory and time limits then have a stack too, with arguments in it.
+        frame = {"file": "/var/www/html/wp-login.php", "line": 12, "function": "f", "args": ["secret-argument"]}
+        trace = [frame, {"function": "g"}, "x", {"file": ["x"], "line": 1}, {**frame, "line": 13}, *[frame] * 20]
+        e = self.describe(1, "Allowed memory size of 1 bytes exhausted", trace)
+        self.assertEqual(e["fatal_stack"], ["wp-login.php(12)", "wp-login.php(13)"] + ["wp-login.php(12)"] * 8)
+        self.assertNotIn("secret", json.dumps(e))
 
     def test_exception_that_shows_its_message(self):
         for message in ("jdoe@example.com not found", "SECRET_abcdef123: refused", "password123 invalid", "WP_Query: no", "test_function: x"):
@@ -186,8 +296,8 @@ class FatalErrors(unittest.TestCase):
         self.assertEqual(sql("SELECT COUNT(*) FROM wp_options WHERE option_name = 'test_unfinished'"), "0")
 
     def test_other_plugins_still_see_the_error(self):
-        order = json.loads(wp("option", "get", "active_plugins", "--format=json"))
-        self.assertLess(order.index(f"{SLUG}/{SLUG}.php"), order.index("zz-error-reader.php"))
+        order = wp("option", "get", "active_plugins", "--format=json")
+        self.assertLess(order.index(f"{SLUG}.php"), order.index("zz-error-reader.php"))
         name = "ab" * 16
         wp("option", "update", "centobs_ip_list_file", name)
         old = f"mkdir -p {UPLOADS} && touch -d @{int(time.time()) - 61} {UPLOADS}/pause"
@@ -215,6 +325,14 @@ class FatalErrors(unittest.TestCase):
             wp("option", "update", "centobs_ip_list_enabled", "0")
             wp("option", "delete", "centobs_ip_list_file", check=False)
 
+    def test_error_visible_when_a_file_of_the_stack_is_forbidden(self):
+        # Looking for such a file causes a warning, which would replace the error.
+        before = last_id()
+        self.assertIn("last=1:Uncaught DomainException", visit("/?test_reader=1&test_exception=1&test_basedir=strict")[2])
+        stack = events(before)[0]["fatal_stack"]
+        self.assertTrue(any(frame.startswith("wp-includes/") for frame in stack))
+        self.assertFalse(any(frame.startswith("index.php") for frame in stack))
+
     def test_error_visible_when_the_table_is_locked_or_missing(self):
         path = "/?test_reader=1&test_exception=1"
         try:
@@ -236,6 +354,723 @@ class FatalErrors(unittest.TestCase):
     def test_error_hidden_by_a_late_warning(self):
         e = recorded("/?test_late=1")[1]
         self.assertEqual((e["fatal"], e.get("fatal_class"), e["route"]), (True, "RuntimeException", "front"))
+
+
+class Background(unittest.TestCase):
+    """Scheduled tasks and e-mails: what fails without anybody seeing it."""
+
+    def setUp(self):
+        self.saved = sql("SELECT HEX(option_value) FROM wp_options WHERE option_name = 'cron'")
+
+    def tearDown(self):
+        sql(f"UPDATE wp_options SET option_value = UNHEX('{self.saved}') WHERE option_name = 'cron'")
+        sql("DELETE FROM wp_options WHERE option_name LIKE '%doing_cron'")
+
+    def set_tasks(self, *hooks, schedule="b:0;"):
+        """Makes these tasks the only ones. In SQL: wp-cli would start WP-Cron itself, and take its lock."""
+        event = f'a:1:{{s:32:"{hashlib.md5(b"a:0:{}").hexdigest()}";a:3:{{s:8:"schedule";{schedule}s:8:"interval";i:3600;s:4:"args";a:0:{{}}}}}}'
+        tasks = "".join(f's:{len(h)}:"{h}";{event}' for h in hooks)
+        cron = f'a:2:{{i:{int(time.time()) - 1};a:{len(hooks)}:{{{tasks}}}s:7:"version";i:2;}}'
+        sql(f"DELETE FROM wp_options WHERE option_name LIKE '%doing_cron'; UPDATE wp_options SET option_value = '{cron}' WHERE option_name = 'cron'")
+
+    def run_tasks(self, *hooks, schedule="b:0;", query=""):
+        self.set_tasks(*hooks, schedule=schedule)
+        return recorded("/wp-cron.php" + query)[1]
+
+    def test_task_that_ends_in_a_fatal_error(self):
+        for hook in ("test_task_exception", "test_task_memory"):
+            with self.subTest(hook):
+                e = self.run_tasks(hook)
+                self.assertEqual((e["route"], e["fatal"], e["cron_hook"]), ("cron", True, hook))
+                self.assertNotIn("cron_errors", e)
+
+    def test_no_name_without_a_failed_task(self):
+        # After a plain exit, WordPress still believes that the task is running.
+        for hook in ("test_task_exit", "test_task_harmless"):
+            e = self.run_tasks(hook)
+            self.assertFalse(e["fatal"])
+            self.assertNotIn("cron_hook", e)
+        # An error before any task, or on an ordinary page: the first hook is one of WordPress's own.
+        e = self.run_tasks("test_task_harmless", query="?test_exception=1")
+        self.assertEqual((e["route"], e["fatal"]), ("cron", True))
+        self.assertNotIn("cron_hook", e)
+        self.assertNotIn("cron_hook", recorded("/?test_exception=1")[1])
+        for hook in ("init", "wp_loaded"):
+            e = self.run_tasks("test_task_harmless", query=f"?test_global_hook={hook}")
+            self.assertEqual((e["route"], e["fatal"]), ("cron", True))
+            self.assertNotIn("cron_hook", e)
+
+    def test_task_that_cannot_be_rescheduled(self):
+        e = self.run_tasks("test_task_a", "test_task_b", schedule='s:6:"hourly";', query="?test_no_reschedule=1")
+        self.assertEqual((e["fatal"], e["cron_hook"], e["cron_errors"]), (False, "test_task_a", 2))
+        # One task that fails both ways counts once.
+        e = self.run_tasks("test_task_a", schedule='s:6:"hourly";', query="?test_no_reschedule=1&test_no_unschedule=1")
+        self.assertEqual((e["cron_hook"], e["cron_errors"]), ("test_task_a", 1))
+        e = self.run_tasks("test_task_a", query="?test_no_unschedule=1")
+        self.assertEqual((e["cron_hook"], e["cron_errors"]), ("test_task_a", 1))
+        # The task that stopped everything matters more.
+        e = self.run_tasks("test_task_a", "test_task_exception", query="?test_no_unschedule=1")
+        self.assertEqual((e["cron_hook"], e["cron_errors"]), ("test_task_exception", 2))
+
+    def test_name_of_a_task(self):
+        cases = {
+            "wp_version_check": "wp_version_check", "action_scheduler/run.queue-v2": "action_scheduler/run.queue-v2", "mail-2.0.1": "mail-2.0.1",
+            "send_reminder_123456": "send_reminder_{redacted}", "sync_9f8e7d6c5b_now": "sync_{redacted}_now", "call_06-12-34-56-78": "call_{redacted}",
+            "job_550e8400-e29b-41d4-a716-446655440000": "job_{redacted}", "job_aGhKjLmNbVcXz1Qw": "job_{redacted}", "job_" + "a" * 41: "job_{redacted}",
+            "call_06_a_12_b": "call_{redacted}_a_{redacted}_b", "v2_sync_3x_now_41": "{redacted}_sync_{redacted}_now_{redacted}",
+            "jane.doe@example.com": "other", "send mail": "other", "envoyé": "other", "": "other", "a\n": "other", "a" * 40 + "_" + "b" * 40: "other",
+            "_".join(["1234", "a"] * 11): "other",  # Longer than 80 characters once redacted.
+        }
+        names = json.dumps(list(cases))
+        found = json.loads(php(f"echo wp_json_encode( array_map( fn( $n ) => task_name( $n ), json_decode( <<<'E'\n{names}\nE ) ) );"))
+        self.assertEqual(dict(zip(cases, found)), cases)
+
+    def test_emails_not_sent(self):
+        e = recorded("/?test_mail=2")[1]
+        self.assertEqual((e["mail_failures"], e["fatal"]), (2, False))
+        for text in ("jane", "example.com", "secret"):
+            self.assertNotIn(text, json.dumps(e))
+
+
+class Warnings(unittest.TestCase):
+    """PHP warnings. The handler surrounds the whole site: with it or without it, a page must see the same thing."""
+    OURS = "CentralObservabilityConnector\\handle_php_error"
+    HANDLER = """<?php
+// Loaded before every plugin, as an error logger can be.
+function test_previous( ...$error ) {
+	$GLOBALS['test_handled'][] = array( ...$error, error_reporting() );
+	if ( 'throw' === $_GET['test_previous_handler'] ) {
+		throw new ErrorException( $error[1], 0, $error[0], ...array_slice( $error, 2 ) );
+	}
+	return array( 'true' => true, 'null' => null )[ $_GET['test_previous_handler'] ] ?? false;
+}
+class Test_Private_Handler {
+	public function __construct() {
+		set_error_handler( array( $this, 'handle' ) );
+	}
+	private function handle() {
+		return true;
+	}
+}
+if ( isset( $_GET['test_previous_handler'] ) ) {
+	switch ( $_GET['test_previous_handler'] ) {
+		case 'private':
+			new Test_Private_Handler();
+			break;
+		case 'some': // PHP tells nobody that this one is only for warnings.
+			set_error_handler( 'test_previous', E_WARNING );
+			break;
+		case 'removed': // Puts back what was there before, once every plugin is loaded.
+			set_error_handler( 'test_previous' );
+			add_action( 'plugins_loaded', 'restore_error_handler', 10, 0 );
+			break;
+		default:
+			set_error_handler( 'test_previous' );
+	}
+}
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        shell("mkdir -p wp-content/mu-plugins && cat > wp-content/mu-plugins/test-handler.php", stdin=cls.HANDLER)
+
+    @classmethod
+    def tearDownClass(cls):
+        shell("rm -r wp-content/mu-plugins")
+
+    def setUp(self):
+        wp("option", "update", "centobs_php_warnings", "1")
+
+    def tearDown(self):
+        wp("option", "update", "centobs_php_warnings", "0")
+
+    def report(self, kinds, previous=None):
+        """What the page saw, then the event."""
+        before = last_id()
+        more = "" if previous is None else f"&test_previous_handler={previous}"
+        body = visit(f"/?test_errors={kinds}{more}")[2]
+        found = events(before)
+        self.assertEqual(len(found), 1, body)
+        self.assertIn("report=", body)
+        report, handler = body[body.index("report="):].split(" handler=")
+        return report, handler, found[0]
+
+    def test_off_by_default(self):
+        wp("option", "update", "centobs_php_warnings", "0")
+        _, handler, e = self.report("missing,user")
+        self.assertEqual((handler, set(e)), ("NULL", BASE_FIELDS))
+
+    def test_fields(self):
+        _, handler, e = self.report("notice,deprecated,silenced,missing,user,missing")
+        self.assertEqual(handler, self.OURS)
+        line = next(n for n, text in enumerate((HERE / "neighbour-plugin/neighbour-plugin.php").read_text().splitlines(), 1) if "$none['jane-doe'];" in text)
+        self.assertEqual({name: value for name, value in e.items() if name.startswith("warning")},
+                         {"warnings": 3, "warning_type": "E_WARNING", "warning_file": "plugins/neighbour-plugin/neighbour-plugin.php", "warning_line": line})
+        self.assertFalse(e["fatal"])
+        self.assertEqual(self.report("user,missing")[2]["warning_type"], "E_USER_WARNING")
+        for kinds in ("silenced", "notice,deprecated"):
+            self.assertEqual(set(self.report(kinds)[2]), BASE_FIELDS)
+
+    def test_storm(self):
+        e = self.report("storm")[2]
+        self.assertEqual(e["warnings"], 10000)
+        self.assertNotIn("secret", json.dumps(e))
+
+    def test_the_page_sees_no_difference(self):
+        kinds = "missing,user,silenced,notice,deprecated,temporary,above,user"
+        for previous in (None, "false", "true", "null", "throw", "some", "removed", "private"):
+            with self.subTest(previous):
+                wp("option", "update", "centobs_php_warnings", "1")
+                seen, _, e = self.report(kinds, previous)
+                handler = self.report("user", previous)[1]
+                wp("option", "update", "centobs_php_warnings", "0")
+                self.assertEqual(seen, self.report(kinds, previous)[0])
+                # Another handler was there first: ours is not installed at all.
+                self.assertEqual(e.get("warnings"), 3 if previous is None else None)
+                self.assertTrue(previous in (None, "removed", "private") or "Stock of" in seen, seen)
+                self.assertEqual(handler, {None: self.OURS, "removed": "NULL", "private": "array"}.get(previous, "test_previous"))
+
+    def test_error_still_visible_to_other_plugins(self):
+        FatalErrors("test_other_plugins_still_see_the_error").debug()
+
+    def test_with_a_fatal_error(self):
+        e = recorded("/?test_exception=1&test_previous_handler=false")[1]
+        self.assertEqual((e["fatal"], e["fatal_class"]), (True, "DomainException"))
+        self.assertNotIn("warnings", e)
+
+    def test_odd_calls(self):
+        # Another handler can call ours with anything. A long text is not kept in memory, and nothing is ever thrown.
+        out = php("""
+            $long = array( 2, str_repeat( 'x', 70000 ), '/x.php', -5, array() );
+            foreach ( array( array(), array( 2 ), array( '2', 'x' ), array( 2, array(), null, 'x' ), $long ) as $error ) {
+                Request_State::$first_warning = null;
+                echo wp_json_encode( array( handle_php_error( ...$error ), Request_State::$first_warning, warnings()['warning_line'] ?? null ) ), "\n";
+            }""")
+        for line in out.splitlines():
+            self.assertLess(len(line), 200)
+            self.assertIs(json.loads(line)[0], False)
+
+    def test_not_with_wp_cli(self):
+        self.assertEqual(php("$h = set_error_handler( null ); echo is_string( $h ) ? $h : gettype( $h );"), "NULL")
+
+
+class OutgoingCalls(unittest.TestCase):
+    FIELDS = ("http_calls", "http_calls_failed", "http_call_host", "http_call_error")
+
+    def call(self, kinds, more="", *a, **k):
+        e = recorded(f"/?test_call={kinds}{more}", *a, **k)[1]
+        self.assertFalse(e["fatal"])
+        for text in ("jane", "secret", "token", "server.php"):
+            self.assertNotIn(text, json.dumps(e))
+        return e
+
+    def summary(self, *a, **k):
+        e = self.call(*a, **k)
+        return tuple(e.get(name) for name in self.FIELDS)
+
+    def test_good_calls(self):
+        e = self.call("good,good")
+        self.assertEqual((e["http_calls"], e["http_calls_failed"]), (2, 0))
+        self.assertTrue(0 < e["http_calls_ms"] < 1000)
+        self.assertEqual([name for name in e if name.startswith("http_call_")], [])  # Neither failed nor slow: no host.
+
+    def test_kinds_of_failure(self):
+        cases = {"refused": ("web", "503"), "closed": ("db", "connect"), "dns": ("nowhere.invalid", "dns"), "tls": ("web", "tls"),
+                 "blocked": ("blocked.example", "blocked"), "invalid": (None, "other"), "timeout": ("web", "timeout"), "address": ("ip", "connect")}
+        for kind, (host, error) in cases.items():
+            with self.subTest(kind):
+                self.assertEqual(self.summary(kind), (1, 1, host, error))
+
+    def test_slow_call(self):
+        e = self.call("slow,good")
+        self.assertEqual(tuple(e.get(name) for name in self.FIELDS), (2, 0, "web", None))
+        self.assertTrue(1100 <= e["http_call_ms"] <= e["http_calls_ms"] < 5000)
+
+    def test_worst_call(self):
+        # A failure matters more than a slow answer, whatever the order.
+        for kinds in ("slow,closed,good", "closed,slow"):
+            e = self.call(kinds)
+            self.assertEqual((e["http_calls_failed"], e["http_call_host"], e["http_call_error"]), (1, "db", "connect"))
+            self.assertLess(e["http_call_ms"], 1000)
+            self.assertGreater(e["http_calls_ms"], 1100)
+        # Then the slowest of the failures.
+        self.assertEqual(self.summary("closed,timeout,refused"), (3, 3, "web", "timeout"))
+
+    def test_calls_not_counted(self):
+        # WordPress starts WP-Cron without waiting, and another plugin can answer instead of the network.
+        for kinds in ("nonblocking", "answered", "nonblocking,answered"):
+            self.assertEqual(set(self.call(kinds)), BASE_FIELDS)
+        self.assertEqual(self.summary("answered,good,nonblocking"), (1, 0, None, None))
+
+    def test_host_sent_by_the_visitor(self):
+        name = "jane-doe.invalid"
+        hidden = (1, 1, "{request}", "dns")
+        self.assertEqual(self.summary("chosen", "&test_call_host=" + name), hidden)
+        self.assertEqual(self.summary("chosen", "&test_call_host=" + name.upper()), hidden)
+        self.assertEqual(self.summary("chosen", "&test_call_host=" + "".join(f"%{ord(c):02x}" for c in name)), hidden)
+        self.assertEqual(self.summary("chosen", data={"test_call_host": name}), hidden)
+        body = json.dumps({"host": name}).replace("j", "\\u006a").encode()
+        self.assertEqual(self.summary("json", data=body, headers={"Content-Type": "application/json"}), hidden)
+        for headers in ({"Cookie": "a=nowhere.invalid"}, {"Referer": "https://nowhere.invalid/x"}, {"X-Any": "nowhere.invalid"}):
+            self.assertEqual(self.summary("dns", headers=headers), hidden)
+        # A visitor who sends too much does not switch the protection off.
+        self.assertEqual(self.summary("dns", data={"x": "y" * 1100000}), hidden)
+        # Part of another name.
+        self.assertEqual(self.summary("closed", "&x=mydb")[2], "db")
+
+    def test_host_as_recorded(self):
+        ip = ("203.0.113.77", "203.0.113.77.", "[2001:db8::7]",
+              "3405803853", "0xcb007147", "0xCB.0.0x71.0x4d", "203.0.113.0x4d", "0313.0.0161.0115", "203.29005", "1.0x")
+        cases = {
+            **dict.fromkeys(ip, "ip"), "API.Example.com": "api.example.com", "api.example.com.": "api.example.com",
+            "s3.eu-west-3.amazonaws.com": "s3.eu-west-3.amazonaws.com",
+            "203.0.113.77.nip.io": "{redacted}.{redacted}.{redacted}.{redacted}.nip.io", "client-12345.example.com": "{redacted}.example.com",
+            "9f8e7d6c5b4a39281706abcdef.example.com": "{redacted}.example.com", "abcdefabcdefabcdef1.example.com": "{redacted}.example.com",
+            "a" * 41 + ".example.com": "{redacted}.example.com", "a" * 64 + ".example.com": None, "a_b.example.com": "a_b.example.com",
+            "bücher.example": None, "ex%61mple.com": None, "a..b": None, "": None, "a b.com": None, ".".join(["1"] * 60) + ".com": None,
+            "abcdefgh." * 27 + "abc.example": None, "abcdefgh." * 27 + "ab.example": "abcdefgh." * 27 + "ab.example",
+        }
+        found = json.loads(php(f"echo wp_json_encode( array_map( fn( $h ) => outgoing_host( $h ), json_decode( <<<'E'\n{json.dumps(list(cases))}\nE ) ) );"))
+        self.assertEqual(dict(zip(cases, found)), cases)
+
+    def test_host_sent_then_removed_by_a_plugin(self):
+        self.assertEqual(self.summary("dns", "&test_changed=1", *multipart("link", "http://nowhere.invalid/")), (1, 1, "{request}", "dns"))
+
+    def test_host_sent_in_a_pingback(self):
+        # Anybody can send one. Its XML can write a name in many ways that a search of the text does not see.
+        shell("grep -q jane-doe.example /etc/hosts || echo '127.0.0.1 jane-doe.example' >> /etc/hosts", "web")
+        for source in ("http://&#106;ane-doe.example:8080/", "<![CDATA[http://jane-]]><![CDATA[doe.example:8080/]]>"):
+            body = ("<?xml version='1.0'?><methodCall><methodName>pingback.ping</methodName><params>"
+                    f"<param><value><string>{source}</string></value></param><param><value><string>{URL}/hello-world/</string></value></param>"
+                    "</params></methodCall>")
+            with self.subTest(source):
+                e = recorded("/xmlrpc.php", body.encode(), {"Content-Type": "text/xml"})[1]
+                self.assertEqual((e["route"], *(e.get(name) for name in self.FIELDS)), ("xmlrpc", 1, 1, "{request}", "connect"))
+
+    def recorded_host(self, host, home="https://shop.example.com", **sent):
+        """What is recorded of a host when these values were sent."""
+        values = json.dumps({"HTTP_HOST": home.split("/")[2], **sent})
+        return php(f"$_SERVER = json_decode( <<<'E'\n{values}\nE, true ) + $_SERVER; $_POST = array( 'x' => $_SERVER['x'] ?? '' );"
+                   f"add_filter( 'option_home', fn() => '{home}' ); echo outgoing_host( '{host}' );")
+
+    def test_parent_of_a_host_sent_by_the_visitor(self):
+        self.assertEqual(self.recorded_host("api.jane-doe.example", x="jane-doe.example"), "{request}")
+        self.assertEqual(self.recorded_host("api.jane-doe.example", HTTP_REFERER="https://www.jane-doe.example/"), "{request}")
+        self.assertEqual(self.recorded_host("jane-doe.example", x="example"), "jane-doe.example")  # Two labels: nothing to look for.
+        self.assertEqual(self.recorded_host("api.service.example", x="other.example"), "api.service.example")
+        # Every visitor sends the name of the site, which would hide each of its neighbours.
+        self.assertEqual(self.recorded_host("api.shop.example.com"), "api.shop.example.com")
+        self.assertEqual(self.recorded_host("api.example.com"), "api.example.com")
+        self.assertEqual(self.recorded_host("api.example.com", x="example.com"), "{request}")
+        self.assertEqual(self.recorded_host("api.mail.shop.example.com", x="jane@mail.shop.example.com"), "{request}")
+
+    def test_host_built_from_a_value_sent(self):
+        host = "jane-dupont.myshopify.example"
+        for sent in ({"x": "jane-dupont"}, {"x": "Jane-Dupont"}, {"x": "jane-dupont@example.org"}, {"x": '{"a":"\\u006aane-dupont"}'},
+                     {"REQUEST_URI": "/?shop=jane-dupont"}, {"HTTP_X_SHOP": "jane-dupont"}):
+            self.assertEqual(self.recorded_host(host, **sent), "{request}", sent)
+        self.assertEqual(self.recorded_host("www." + host, x="jane-dupont"), "{request}")
+        self.assertEqual(self.recorded_host("li.myshopify.example", x="li"), "{request}")
+        # Sites are often named after a person: spaces, accents and signs are then changed.
+        for sent in ("Jane Dupont", "jane_dupont", "jane+dupont", "Jane  &amp; Dupont",
+                     "Jan\u00e9 Dupont", "JAN\u00c9-DUPONT", "Jane\u0301.Dupont", "Jan%C3%A9%20Dupont", "Jan%E9 Dupont",
+                     # A byte that is not UTF-8, anywhere, does not switch the comparison off.
+                     "Jan\u00e9 Dupont %FF", "%FF Jane\u0301 Dupont", "caf%E9 Jan\u00e9 Dupont",
+                     # JSON: accents, two halves of one character, and a half alone, which nobody can read for certain.
+                     '{"n":"Jan\\u00e9 Dupont"}', "Jane\\u0301 Dupont", "Jane\\u2019\\\\u00a0Dupont", "Jane\\ud83d\\ude00Dupont", "x\\ud83d"):
+            self.assertEqual(self.recorded_host(host, x=sent), "{request}", sent)
+        self.assertEqual(self.recorded_host(host, x="\\ud83d\\ude00 Jan\\u00e8s Dupont"), host)
+        self.assertEqual(self.recorded_host("jane_dupont.myshopify.example", x="jane-dupont"), "{request}")
+        self.assertEqual(self.recorded_host("_jane.service.example", x="_jane"), "{request}")
+        for name in ("-", "_", "_a"):  # Nothing to look for.
+            self.assertEqual(self.recorded_host(f"{name}.service.example", x="b - _ a"), f"{name}.service.example")
+        # Known limits: only the whole word.
+        self.assertEqual(self.recorded_host("joerg-mueller.myshopify.example", x="J\u00f6rg M\u00fcller"), "joerg-mueller.myshopify.example")
+        for sent in ("jane", "dupont", "janedupont", "jane-dupont-2", "jane-dupont-shop", "my-jane-dupont"):
+            self.assertEqual(self.recorded_host(host, x=sent), host)
+        self.assertEqual(self.recorded_host("jane-dupont.example", x="jane-dupont"), "jane-dupont.example")  # Known limit: two labels.
+        # Ordinary words say nothing about the visitor, nor do the headers that every browser sends.
+        self.assertEqual(self.recorded_host("api.service.example", x="api"), "api.service.example")
+        self.assertEqual(self.recorded_host("fr.service.example", HTTP_ACCEPT_LANGUAGE="fr,en;q=0.5", HTTP_SEC_FETCH_SITE="none"), "fr.service.example")
+
+    def cost(self, name, prepare, run, jit=1):
+        """Milliseconds, bytes of memory and result of some PHP code. Without "jit", patterns that start again from each letter show."""
+        ms, memory, result = json.loads(php(f"""
+            ini_set( 'pcre.jit', '{jit}' );
+            {prepare}
+            $before = memory_get_usage();
+            function_exists( 'memory_reset_peak_usage' ) && memory_reset_peak_usage();
+            $start  = hrtime( true );
+            $result = {run};
+            echo wp_json_encode( array( ( hrtime( true ) - $start ) / 1e6, memory_get_peak_usage() - $before, $result ) );"""))
+        print(f"{ms:.0f} ms, {memory / 1048576:.1f} MB: {run.split("(")[0]}, {name[:60]!r}, jit={jit}")
+        return ms, memory, result
+
+    # Marks that ICU puts in order: the time it takes grows with the square of their number.
+    MARKS = ("\u0f73", "\u20d0\u1dce")
+
+    def test_cost_of_comparing_a_host(self):
+        # At the limit of size, with what costs most: accents, signs and beginnings of the name. The memory must stay under what is asked to be free.
+        # The size is a multiple of six, which keeps the marks whole.
+        for text in ("\u00e9", "e\u0301", "jane ", "jane-", "%C3%A9", " ", "\\xE9", *self.MARKS, "\\\\u00e9", "%252525C3%252525A9"):
+            with self.subTest(text):
+                ms, memory, host = self.cost(text, f"$_POST = array( 'x' => substr( str_repeat( \"{text}\", 500000 ), 0, 499998 ) );",
+                                             "outgoing_host( 'jane-dupont.myshopify.example' )")
+                self.assertEqual(host, "jane-dupont.myshopify.example")
+                self.assertLess(ms, 500)
+                self.assertLess(memory, 8388608)
+
+    def test_cost_with_many_different_characters(self):
+        # The end is decoded several times: everything is compared again each time.
+        ms, memory, host = self.cost("all different", "$x = ''; for ( $i = 0x0800; strlen( $x ) < 499000; $i++ ) { $x .= mb_chr( $i ); }"
+                                     "$_POST = array( 'x' => $x . '%25252541' );",
+                                     "outgoing_host( 'jane-dupont.myshopify.example' )")
+        self.assertEqual(host, "jane-dupont.myshopify.example")
+        self.assertLess(ms, 700)
+        self.assertLess(memory, 8388608)
+        # No accent is missed among the characters that are not looked at.
+        self.assertEqual(php("for ( $i = 0x80; $i < 0x110000; $i++ ) { $c = (string) mb_chr( $i );"
+                             "$plain = remove_accents( $c, 'en_US' );"
+                             "if ( $plain !== without_accents( $c ) && preg_match( '/[a-z]/i', $plain ) ) { echo dechex( $i ), ' '; } }"), "")
+
+    def test_cost_of_many_backslashes(self):
+        for jit in (0, 1):
+            ms, _, host = self.cost("backslashes", "$_POST = array( 'x' => str_repeat( chr( 92 ), 100000 ) . ' u0061' );",
+                                    "outgoing_host( 'jane-dupont.myshopify.example' )", jit)
+            self.assertEqual(host, "jane-dupont.myshopify.example")
+            self.assertLess(ms, 500)
+
+    def test_cost_of_a_long_host(self):
+        # The time grows with the length of the name too: longer ones are refused before any comparison.
+        for host, sent, limit in (("a-" * 30 + "b." * 600 + "example", "a ", 50), (("a-" * 30 + "b.") * 3 + "abcdef.shop.example", "a ", 1000),
+                                  (("a-" * 30 + "b.") * 3 + "abcdef.shop.example", "a" + " " * 1000, 1000)):
+            for jit in (0, 1):
+                ms, _, found = self.cost(f"{len(host)} bytes", f"$_POST = array( 'x' => str_repeat( '{sent}', {500000 // len(sent)} ) );",
+                                             f"outgoing_host( '{host}' )", jit)
+                self.assertNotEqual(found, "{request}")
+                self.assertEqual(found is None, len(host) > 253)
+                self.assertLess(ms, limit)
+
+    def test_cost_of_masking_a_message(self):
+        for text in (*self.MARKS, "\u00e9"):
+            with self.subTest(text):
+                ms, _, found = self.cost(text, f"$_POST = array( 'x' => substr( str_repeat( \"{text}\", 21000 ), 0, 63000 ) );",
+                                          "mask_message( 'Client Dupont unknown' )")
+                self.assertEqual(found, "Client Dupont unknown")
+                self.assertLess(ms, 300)
+        # Letters that are all different, in a script with spaces, and a value that has four forms.
+        ms, _, found = self.cost("all different", "$x = '%2525C3%2525A9 &eacute; '; for ( $i = 0x1200; strlen( $x ) < 63000; $i++ ) { $x .= mb_chr( $i ); }"
+                                 "$_POST = array( 'x' => $x );", "mask_message( 'Client Dupont unknown' )")
+        self.assertLess(ms, 300)
+
+    def test_cost_of_comparing_correspondents(self):
+        mailer = ("foreach ( array( 'PHPMailer', 'Exception' ) as $file ) { require_once ABSPATH . WPINC . \"/PHPMailer/$file.php\"; }"
+                  "$GLOBALS['phpmailer'] = new \\PHPMailer\\PHPMailer\\PHPMailer( true ); $GLOBALS['phpmailer']->addAddress( 'b@example.com' );")
+        run = "names_a_correspondent( $text, array( 'b@example.com' ) )"
+        for text in (*self.MARKS, "x", "x@", "@x"):
+            for jit in (0, 1):
+                with self.subTest(text, jit=jit):
+                    ms, _, found = self.cost(text, f"{mailer} $text = substr( str_repeat( \"{text}\", 65000 ), 0, 63000 ) . ' @y z';", run, jit)
+                    self.assertFalse(found)
+                    self.assertLess(ms, 300)
+        # The name of the sender, which a contact form often lets the visitor choose.
+        for name in (*self.MARKS, "@a", "a "):
+            for jit in (0, 1):
+                with self.subTest(name, jit=jit):
+                    ms = self.cost(name, f"{mailer} $text = str_repeat( 'b ', 32000 );"
+                                   f"$GLOBALS['phpmailer']->FromName = substr( str_repeat( \"{name}\", 60000 ), 0, 60000 );", run, jit)[0]
+                    self.assertLess(ms, 300)
+
+    def test_encoded_host_sent_by_the_visitor(self):
+        name = "jane-doe.example"
+        escaped = "".join(f"\\u{ord(c):04x}" for c in name)
+        field = json.dumps({"a": name}).replace("j", "\\u006A")
+        for sent in (field, field.replace("\\", "\\\\").replace('"', '\\"'),  # The second as WordPress gives it, with slashes.
+                     escaped, json.dumps({"a": escaped}), urllib.parse.quote(escaped), "&#106;ane-doe&period;example", "%256aane-doe.example"):
+            with self.subTest(sent):
+                self.assertEqual(self.recorded_host(name, x=sent), "{request}")
+
+    def test_large_body_hides_every_host(self):
+        # Reading more would take memory and time from the site.
+        body = json.dumps({"x": ["y" * 100] * 700}).encode()
+        self.assertEqual(self.summary("dns", data=body, headers={"Content-Type": "application/json"}), (1, 1, "{request}", "dns"))
+        self.assertEqual(self.summary("dns", data=body[:60000], headers={"Content-Type": "application/json"}), (1, 1, "nowhere.invalid", "dns"))
+
+    def test_after_a_memory_error(self):
+        # Comparing takes several times the size of what was sent: a second error would skip the shutdown functions of other plugins.
+        before = last_id()
+        body = visit("/?test_call=closed&test_memory=global&test_reader=1", {"x": "y" * 250000})[2]
+        self.assertTrue("last=1:Allowed memory size" in body, "the next function did not run")
+        found = events(before)
+        self.assertEqual([(e.get("fatal"), e.get("http_call_host")) for e in found], [(True, "{request}")])
+
+    def test_large_form_removed_by_a_plugin(self):
+        # Only a mark is kept of a form this large: any host counts as sent.
+        self.assertEqual(self.summary("dns", "&test_changed=1", {"x": "y" * 300000}), (1, 1, "{request}", "dns"))
+
+    def test_odd_answers(self):
+        # Another plugin can fire these hooks with anything: the call is counted, and nothing breaks.
+        for answer in ("new \\stdClass()", "null", "'x'", "array( 'response' => new \\stdClass() )", "array( 'response' => array( 'code' => array() ) )"):
+            with self.subTest(answer):
+                self.assertEqual(json.loads(php("start_outgoing_call( false );"
+                                                f"do_action( 'http_api_debug', {answer}, 'response', '', array( 'blocking' => true ), 'http://web/' );"
+                                                "echo wp_json_encode( array( Request_State::$calls, Request_State::$calls_failed ) );")), [1, 0])
+
+    def test_own_host_is_shown(self):
+        # Every visitor sends it, and it says nothing about them.
+        self.assertEqual(php("add_filter( 'option_home', fn() => 'https://shop.example.com/a' ); $_SERVER['HTTP_REFERER'] = 'https://shop.example.com/';"
+                             "echo outgoing_host( 'shop.example.com' );"), "shop.example.com")
+
+    def test_database_time(self):
+        self.assertNotIn("db_ms", recorded("/")[1])
+        wp("config", "set", "SAVEQUERIES", "true", "--raw")
+        try:
+            time.sleep(3)
+            e = recorded("/")[1]
+            self.assertTrue(0 < e["db_ms"] <= e["duration_ms"], e)
+            # Query Monitor adds its own keys to each query. Another plugin may leave anything there.
+            cases = {
+                "array( array( 'SELECT 1', 0.25, 'f', 1.5, array(), 'trace' => 1, 'result' => 2 ), array( 'SELECT 2', 0.5 ) )": {"db_ms": 750},
+                "array( 'x', array( 'SELECT 1' ), array( 'SELECT 1', 'y' ), array( 'SELECT 1', -5 ) )": {"db_ms": 0}, "array()": [], "null": []}
+            for queries, expected in cases.items():
+                self.assertEqual(json.loads(php(f"$wpdb->queries = {queries}; echo wp_json_encode( database_time() );")), expected)
+        finally:
+            wp("config", "delete", "SAVEQUERIES")
+            time.sleep(3)
+
+
+class SiteChanges(unittest.TestCase):
+    PACKAGES = "/var/www/html/wp-content/test-packages"
+
+    @classmethod
+    def setUpClass(cls):
+        shell(f"mkdir -p {cls.PACKAGES}")
+        for name, files in {
+            "shop": {"shop/shop.php": "<?php /** Plugin Name: Shop */"},
+            "mall": {"mall/mall.php": "<?php /** Plugin Name: Mall */"},
+            "a-theme": {"a-theme/style.css": "/* Theme Name: A theme */", "a-theme/index.php": "<?php"},
+        }.items():
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as z:
+                for file, text in files.items():
+                    z.writestr(file, text)
+            shell(f"base64 -d > {cls.PACKAGES}/{name}.zip", stdin=base64.b64encode(data.getvalue()).decode())
+
+    @classmethod
+    def tearDownClass(cls):
+        wp("plugin", "deactivate", "shop", "mall", check=False)
+        wp("plugin", "delete", "shop", "mall", check=False)
+        wp("theme", "delete", "a-theme", check=False)
+        for user in ("new-admin", "second-admin"):
+            wp("user", "delete", user, "--yes", check=False)
+        shell(f"rm -rf {cls.PACKAGES}")
+
+    def setUp(self):
+        self.before = last_id()
+
+    def seen(self):
+        found = changes(self.before)
+        self.before = last_id()
+        return found
+
+    def install(self, *names):
+        for name in names:
+            wp("plugin", "install", f"{self.PACKAGES}/{name}.zip", "--force")
+        self.before = last_id()
+
+    def test_plugin_with_wp_cli(self):
+        wp("plugin", "delete", "shop", check=False)
+        self.before = last_id()
+        wp("plugin", "install", f"{self.PACKAGES}/shop.zip")
+        self.assertEqual(self.seen(), [("plugin_installed", "shop", "ok")])
+        wp("plugin", "install", f"{self.PACKAGES}/shop.zip", check=False)  # Its folder already exists.
+        self.assertIn(self.seen(), ([("plugin_installed", None, "failed")], []))
+        before = last_id()
+        wp("plugin", "activate", "shop")
+        self.assertEqual([e["event_name"] for e in events(before)], ["site_change"])  # No "request" for a command.
+        self.assertEqual(self.seen(), [("plugin_activated", "shop", None)])
+        wp("plugin", "deactivate", "shop")
+        self.assertEqual(self.seen(), [("plugin_deactivated", "shop", None)])
+        wp("plugin", "delete", "shop")
+        self.assertIn(self.seen(), ([("plugin_deleted", "shop", "ok")], []))  # Some versions of WP-CLI delete the folder themselves.
+
+    def test_plugin_in_the_administration(self):
+        self.install("shop")
+        admin = Browser().log_in("test-admin")
+        page = admin("/wp-admin/plugins.php")[2]
+        link = re.search(r'href="(plugins\.php\?action=activate[^"]*shop[^"]*)"', page)[1].replace("&amp;", "&")
+        before = self.before = last_id()
+        self.assertEqual(admin("/wp-admin/" + link)[0], 302)
+        self.assertEqual([e["event_name"] for e in events(before)], ["request", "site_change"])
+        self.assertEqual(self.seen(), [("plugin_activated", "shop", None)])
+        php("deactivate_plugins( 'shop/shop.php' );")
+        self.assertEqual(self.seen(), [("plugin_deactivated", "shop", None)])
+        php("require_once ABSPATH . 'wp-admin/includes/file.php'; delete_plugins( array( 'shop/shop.php' ) );")
+        self.assertEqual(self.seen(), [("plugin_deleted", "shop", "ok")])
+
+    def upgrade(self, kind, packages, single=False):
+        """Updates from local packages, as WordPress does; returns the changes recorded."""
+        full_name = lambda n: f"{n}/{n}.php" if kind == "plugin" else n
+        names = [full_name(n) for n in packages]
+        response = {full_name(n): {"slug": n, "theme": n, "package": f"{self.PACKAGES}/{p}.zip", "new_version": "2"} for n, p in packages.items() if p}
+        cast = "(object)" if kind == "plugin" else ""
+        php(f"""
+            require_once ABSPATH . 'wp-admin/includes/admin.php';
+            require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+            $updates = (object) array( 'response' => array_map( fn( $u ) => {cast} $u, json_decode( '{json.dumps(response)}', true ) ) );
+            add_filter( 'pre_site_transient_update_{kind}s', fn() => $updates );
+            $names    = json_decode( '{json.dumps(names)}', true );
+            $upgrader = new \\{kind.title()}_Upgrader( new \\Automatic_Upgrader_Skin() );
+            {'$upgrader->upgrade( $names[0] );' if single else '$upgrader->bulk_upgrade( $names );'}""")
+        return self.seen()
+
+    def test_plugin_updates(self):
+        self.install("shop", "mall")
+        self.assertEqual(self.upgrade("plugin", {"shop": "shop"}), [("plugin_updated", "shop", "ok")])
+        self.assertEqual(self.upgrade("plugin", {"shop": "shop"}, single=True), [("plugin_updated", "shop", "ok")])
+        self.assertEqual(self.upgrade("plugin", {"shop": "absent"}), [("plugin_updated", "shop", "failed")])
+        # WordPress only gives the last result.
+        self.assertEqual(self.upgrade("plugin", {"shop": "absent", "mall": "mall"}), [("plugin_updated", "shop", None), ("plugin_updated", "mall", None)])
+        # Already up to date: nothing happened.
+        self.assertEqual(self.upgrade("plugin", {"shop": None}), [])
+
+    def test_failed_installation(self):
+        self.install("shop")
+        php(f"""
+            require_once ABSPATH . 'wp-admin/includes/admin.php';
+            require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+            ( new \\Plugin_Upgrader( new \\Automatic_Upgrader_Skin() ) )->install( '{self.PACKAGES}/shop.zip' );""")  # Its folder already exists.
+        self.assertEqual(self.seen(), [("plugin_installed", None, "failed")])
+
+    def test_themes(self):
+        current = wp("option", "get", "stylesheet")
+        wp("theme", "install", f"{self.PACKAGES}/a-theme.zip")
+        self.assertEqual(self.seen(), [("theme_installed", "a-theme", "ok")])
+        self.assertEqual(self.upgrade("theme", {"a-theme": "a-theme"}), [("theme_updated", "a-theme", "ok")])
+        self.assertEqual(self.upgrade("theme", {"a-theme": "absent"}), [("theme_updated", "a-theme", "failed")])
+        self.assertEqual(self.upgrade("theme", {"a-theme": None}), [])
+        try:
+            wp("theme", "activate", "a-theme")
+            self.assertEqual(self.seen(), [("theme_switched", "a-theme", None)])
+        finally:
+            wp("theme", "activate", current)
+        self.assertEqual(self.seen(), [("theme_switched", current, None)])
+        php("require_once ABSPATH . 'wp-admin/includes/admin.php'; delete_theme( 'a-theme' );")
+        self.assertEqual(self.seen(), [("theme_deleted", "a-theme", "ok")])
+
+    def test_wordpress_itself(self):
+        finished = "note_upgrade( new \\stdClass(), array( 'action' => 'update', 'type' => 'core' ) );"
+        php(finished)
+        self.assertEqual(self.seen(), [("core_updated", None, "failed")])
+        php("remove_all_actions( '_core_updated_successfully' ); do_action( '_core_updated_successfully', '7.2' );" + finished)
+        self.assertEqual(self.seen(), [("core_updated", None, "ok")])
+        # Translations come with every update.
+        php("note_upgrade( new \\stdClass(), array( 'action' => 'update', 'type' => 'translation', 'bulk' => true ) );")
+        self.assertEqual(self.seen(), [])
+
+    def test_new_administrator(self):
+        added = [("administrator_added", None, None)]
+        php("wp_insert_user( array( 'user_login' => 'new-admin', 'user_pass' => 'x', 'role' => 'administrator' ) );")
+        self.assertEqual(self.seen(), added)
+        user = "$user = new \\WP_User( get_user_by( 'login', 'new-admin' )->ID ); "
+        php(user + "$user->set_role( 'administrator' );")  # Already is.
+        php(user + "$user->set_role( 'editor' ); $user->add_role( 'author' );")
+        self.assertEqual(self.seen(), [])
+        php(user + "$user->add_role( 'administrator' );")
+        self.assertEqual(self.seen(), added)
+        php(user + "$user->set_role( 'editor' ); $user->set_role( 'administrator' );")
+        self.assertEqual(self.seen(), added)
+
+    def test_file_editor(self):
+        admin, editor = Browser().log_in("test-admin"), Browser().log_in("test-editor")
+        fields = {"action": "edit-theme-plugin-file", "plugin": "neighbour-plugin/neighbour-plugin.php", "file": "neighbour-plugin/server.php",
+                  "newcontent": "x"}
+        self.before = last_id()
+        for browser in (editor, visit):
+            browser("/wp-admin/admin-ajax.php", fields)
+            browser("/wp-admin/plugin-editor.php", fields)
+        self.assertEqual(self.seen(), [])
+        admin("/wp-admin/admin-ajax.php", fields)  # Refused for lack of a nonce, but asked for.
+        self.assertEqual(self.seen(), [("file_editor_used", "neighbour-plugin", None)])
+        admin("/wp-admin/plugin-editor.php", fields)
+        self.assertEqual(self.seen(), [("file_editor_used", "neighbour-plugin", None)])
+        theme = wp("option", "get", "stylesheet")
+        self.before = last_id()
+        admin("/wp-admin/theme-editor.php", {"theme": theme, "file": "style.css", "newcontent": "x"})
+        self.assertEqual(self.seen(), [("file_editor_used", theme, None)])
+        # A name that is not on the site comes from the request alone.
+        for name in ("jane-doe/x.php", "../../jane-doe", "", "."):
+            admin("/wp-admin/admin-ajax.php", {**fields, "plugin": name})
+            self.assertEqual(self.seen(), [("file_editor_used", None, None)])
+        admin("/wp-admin/plugin-editor.php")
+        self.assertEqual(self.seen(), [])
+
+    def test_twenty_at_most(self):
+        php("for ( $i = 1; $i <= 25; $i++ ) { do_action( 'activated_plugin', \"p$i/p.php\", false ); }")
+        self.assertEqual(self.seen(), [("plugin_activated", f"p{n}", None) for n in range(1, 21)])
+
+    def test_odd_values(self):
+        # Other plugins fire these hooks too, with anything. Called directly, as the functions of WordPress would fail before ours.
+        php("""
+            foreach ( array( null, array(), 'jane doe/x.php', '..', '.hidden/x.php', 'a..b/x.php', str_repeat( 'a', 101 ) . '/x.php', "a\n" ) as $name ) {
+                note_plugin_activated( $name );
+            }
+            note_plugin_activated( 'hello.php' );
+            note_upgrade( null );
+            note_upgrade( null, 'x' );
+            note_upgrade( null, array( 'type' => 'plugin', 'action' => 'update', 'bulk' => true, 'plugins' => null ) );
+            note_role( 1 );
+            note_theme_switched( 'jane doe' );""")
+        self.assertEqual(self.seen(), [("plugin_activated", None, None)] * 8 + [("plugin_activated", "hello.php", None), ("theme_switched", None, None)])
+
+    def test_nothing_while_the_table_is_locked(self):
+        try:
+            with lock(f"{TABLE} READ"):
+                self.assertLess(timed(php, "do_action( 'activated_plugin', 'a/a.php' );")[0], 10)
+        finally:
+            shell(f"rm -f {UPLOADS}/pause")
+        self.assertEqual(self.seen(), [])
+
+
+class AdminLogins(unittest.TestCase):
+    def log_in(self, name, **headers):
+        before = last_id()
+        Browser().log_in(name)
+        return [e for e in events(before) if e["event_name"] != "request"]
+
+    def tearDown(self):
+        wp("option", "update", "centobs_admin_logins", "0")
+        wp("user", "remove-cap", "test-editor", "manage_options", check=False)
+
+    def test_off_by_default(self):
+        self.assertEqual(self.log_in("test-admin"), [])
+
+    def test_only_administrators(self):
+        wp("option", "update", "centobs_admin_logins", "1")
+        found = self.log_in("test-admin")
+        self.assertEqual(len(found), 1)
+        self.assertRegex(found[0].pop("@timestamp"), r"Z$")
+        self.assertEqual(found, [{"schema_version": 1, "event_name": "admin_login", "route": "login"}])
+        self.assertEqual(self.log_in("test-editor"), [])
+        # What counts is the right, not the name of the role.
+        wp("user", "add-cap", "test-editor", "manage_options")
+        self.assertEqual([e["event_name"] for e in self.log_in("test-editor")], ["admin_login"])
+
+    def test_listed_address(self):
+        wp("option", "update", "centobs_admin_logins", "1")
+        self.assertEqual(set_ip_list(), "ok")
+        try:
+            before = last_id()
+            self.assertEqual(Browser()("/wp-login.php", {"log": "test-admin", "pwd": test_password()}, {"X-Test-Ip": "45.10.0.3"})[0], 302)
+            self.assertEqual([e["ip_reputation"] for e in events(before) if e["event_name"] == "admin_login"], ["suspicious"])
+        finally:
+            php("set_ip_list_enabled( false );")
+
+    def test_odd_calls(self):
+        # Other plugins fire this hook too, sometimes without the account.
+        wp("option", "update", "centobs_admin_logins", "1")
+        self.assertEqual(php("do_action( 'wp_login', 'test-admin' ); do_action( 'wp_login', 'test-admin', 1 );"
+                             "echo Request_State::$admin_login ? 'yes' : 'no';"), "no")
 
 
 class Threats(unittest.TestCase):
@@ -705,6 +1540,100 @@ class Pull(unittest.TestCase):
         self.assertEqual(events(before), [])
 
 
+class Sizes(unittest.TestCase):
+    """Collectors refuse a line above 4,096 bytes, and a page above 64 KB + 1 KB per line asked: too large, it would block every later pull."""
+    MESSAGES = ("fatal_message", "warning_message", "mail_message")  # In the order in which they are kept.
+
+    def store(self, **fields):
+        """Stores one event through the plugin; returns (size of the row, event read back)."""
+        before = last_id()
+        event = json.dumps({"event_name": "request", "route": "front", **fields})
+        php(f"$event = json_decode( <<<'E'\n{event}\nE, true ); with_short_waits( fn() => insert_events( array( $event ), now_ms() ) );")
+        found = events(before)
+        self.assertEqual(len(found), 1)
+        return int(sql(f"SELECT LENGTH(data) FROM {TABLE} WHERE id > {before}")), found[0]
+
+    def test_ordinary_row_unchanged(self):
+        fields = {"fatal_stack": ["index.php(17)"], "fatal_message": "No cart"}
+        self.assertEqual(self.store(**fields)[1], {"event_name": "request", "route": "front", **fields})
+
+    def test_stack_shortened_first(self):
+        stack = [f"plugins/{'a' * 190}/{n}.php(12)" for n in range(10)]
+        size, e = self.store(fatal_stack=stack, fatal_message="é" * 300)  # Each "é" takes 6 bytes.
+        self.assertLessEqual(size, 3500)
+        self.assertGreater(size, 3200)  # No more is removed than needed.
+        self.assertEqual(e["fatal_message"], "é" * 300)
+        self.assertEqual(e["fatal_stack"], stack[:len(e["fatal_stack"])])  # The innermost frames stay.
+
+    def test_messages_removed_next(self):
+        stack = [f"plugins/a/{n}.php(12)" for n in range(10)]
+        for text in ("é" * 300, "\U0001f600" * 300):  # 1,800 and 3,600 bytes.
+            size, e = self.store(fatal_stack=stack, **dict.fromkeys(self.MESSAGES, text))
+            self.assertLessEqual(size, 3500)
+            self.assertEqual((e["event_name"], e["route"], e["fatal_stack"]), ("request", "front", stack[:1]))
+            # The message of the fatal error is the last one to go.
+            self.assertEqual([n for n in self.MESSAGES if n in e], ["fatal_message"] if text[0] == "é" else [])
+
+    def fill(self, count):
+        """Empties the table and adds rows of 3,400 bytes, as a site full of errors would hold. Returns their numbers."""
+        php("with_short_waits( fn() => empty_buffer() );")
+        moment = time.time() - 60
+        e = {"schema_version": 1, "@timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(moment)), "event_name": "request", "method": "GET",
+             "route": "front", "status": 500, "duration_ms": 1.5, "db_queries": 1, "memory_peak_mb": 2, "fatal": True, "fatal_message": ""}
+        e["fatal_message"] = "x" * (3400 - len(json.dumps(e)))
+        before = last_id()
+        add_rows(count, int(moment * 1000), json.dumps(e))
+        return [int(n) for n in sql(f"SELECT id FROM {TABLE} WHERE id > {before} AND LENGTH(data) = 3400 ORDER BY id").splitlines()]
+
+    def test_large_rows_pulled_by_the_first_collector(self):
+        token, numbers = set_token(), self.fill(1000)
+        self.assertEqual(len(numbers), 1000)
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            old = subprocess.run(["git", "show", "v0.1.0:collector/collector.py"], cwd=HERE.parent, check=True, capture_output=True).stdout
+            (d / "collector.py").write_bytes(old)
+            (d / "token").write_text(token + "\n")
+            (d / "token").chmod(0o600)
+            r = subprocess.run([sys.executable, str(d / "collector.py"), "--url", URL, "--site", "example.com", "--allow-http", "--token", str(d / "token"),
+                                "--state", str(d / "state.json"), "--output", str(d / "out.ndjson"), "--once"], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("discarded", r.stderr)
+            lines = [json.loads(line) for line in (d / "out.ndjson").read_text().splitlines()]
+        self.assertEqual([int(e["event_id"].split("-")[1]) for e in lines if e["event_name"] == "request" and e["status"] == 500], numbers)
+
+    def test_page_limited_in_bytes(self):
+        token, numbers = set_token(), self.fill(40)
+        after, seen = 0, []
+        for limit in (1, 1, 10, 20, 5000):
+            _, h, body = pull(token, after, limit)
+            lines = body.splitlines()
+            self.assertEqual(int(h["X-Centobs-Count"]), len(lines))
+            self.assertTrue(len(lines) == 1 or len(body) <= 1024 * limit)  # One line at least, or the pull would never move forward.
+            self.assertEqual(h["X-Centobs-More"], "0" if limit == 5000 else "1")
+            after = h["X-Centobs-Cursor"]
+            seen += [json.loads(line) for line in lines]
+        self.assertEqual([int(e["event_id"].split("-")[1]) for e in seen if e["event_name"] == "request"], numbers)
+
+    def test_page_limited_in_rows(self):
+        # WordPress leaves 40 MB to a page by default: 5,000 of these rows would not fit, nor would they at any later pull.
+        token = set_token()
+        self.fill(5000)
+        code, h, body = visit(f"{PULL}?limit=5000", headers={"X-Centobs-Token": token, "X-Test-Memory": "40M"})
+        self.assertEqual((code, h["X-Centobs-More"]), (200, "1"))
+        self.assertLessEqual(len(body), 1024 * 1000)
+        php("with_short_waits( fn() => empty_buffer() );")
+        add_rows(1500, int(time.time() * 1000) - 60000, '{"event_name":"request"}')
+        _, h, _ = pull(token, limit=5000)
+        self.assertEqual((h["X-Centobs-Count"], h["X-Centobs-More"]), ("1000", "1"))
+        _, h, _ = pull(token, h["X-Centobs-Cursor"], 5000)
+        self.assertGreaterEqual(int(h["X-Centobs-Count"]), 500)
+        self.assertEqual(h["X-Centobs-More"], "0")
+
+    @classmethod
+    def tearDownClass(cls):
+        php("with_short_waits( fn() => empty_buffer() );")
+
+
 class SiteState(unittest.TestCase):
     def setUp(self):
         self.token = set_token()
@@ -728,7 +1657,9 @@ class SiteState(unittest.TestCase):
         e = self.force()
         self.assertEqual(set(e) - {"ip_list_age_h"}, {
             "schema_version", "@timestamp", "event_name", "wp_version", "php_version", "theme", "theme_version", "plugins_active", "plugins_installed",
-            "updates_core", "updates_plugins", "updates_themes", "failed_logins", "period_s", "cron_late", "page_cache", "buffer_rows", "buffer_dropped"})
+            "updates_core", "updates_plugins", "updates_themes", "failed_logins", "period_s", "cron_late", "page_cache", "buffer_rows", "buffer_dropped",
+            "administrators", "plugin_version"})
+        self.assertIn(f"const VERSION          = '{e['plugin_version']}';", (HERE.parent / f"{SLUG}.php").read_text())
         self.assertEqual(e["failed_logins"], 3)
         self.assertGreaterEqual(e["plugins_active"], 2)
         self.assertTrue(7100 < e["period_s"] < 7400)
@@ -736,6 +1667,38 @@ class SiteState(unittest.TestCase):
         before = last_id()
         pull(self.token)
         self.assertEqual(events(before), [])  # One an hour.
+
+    def test_administrators_added_in_the_database(self):
+        # No hook sees them, and a filter can hide them from the list of accounts.
+        count = self.force()["administrators"]
+        self.assertGreaterEqual(count, 1)
+        roles = 'a:1:{s:13:"administrator";b:1;}'
+        add = f"INSERT INTO wp_usermeta (user_id, meta_key, meta_value) SELECT ID, 'wp_capabilities', '{roles}' FROM wp_users WHERE user_login = 'hidden-admin'"
+        joined = "wp_usermeta m JOIN wp_users u ON u.ID = m.user_id"
+        sql("INSERT INTO wp_users (user_login) VALUES ('hidden-admin')")
+        try:
+            sql(add)
+            self.assertEqual(self.force()["administrators"], count + 1)
+            sql(add)  # Same account.
+            self.assertEqual(self.force()["administrators"], count + 1)
+            roles = 'a:1:{s:18:"shop-administrator";b:1;}'
+            sql(f"UPDATE {joined} SET m.meta_value = '{roles}' WHERE u.user_login = 'hidden-admin'")
+            self.assertEqual(self.force()["administrators"], count)
+        finally:
+            sql(f"DELETE m FROM {joined} WHERE u.user_login = 'hidden-admin'; DELETE FROM wp_users WHERE user_login = 'hidden-admin'")
+
+    def test_administrators_among_100000_accounts(self):
+        row = "(4000000000, 'wp_capabilities', 'a:1:{s:10:\"subscriber\";b:1;}')"
+        sql("INSERT INTO wp_usermeta (user_id, meta_key, meta_value) VALUES " + ",".join([row] * 1000))
+        try:
+            for _ in range(7):
+                sql("INSERT INTO wp_usermeta (user_id, meta_key, meta_value) SELECT user_id, meta_key, meta_value FROM wp_usermeta WHERE user_id = 4000000000")
+            count, ms = php("$t = hrtime( true ); echo count_administrators(), ' ', ( hrtime( true ) - $t ) / 1e6;").split()
+            print(f"administrators counted among 128,000 accounts in {float(ms):.0f} ms", file=sys.stderr)
+            self.assertGreaterEqual(int(count), 1)
+            self.assertLess(float(ms), 200)  # Slower, it would have to be counted once a day.
+        finally:
+            sql("DELETE FROM wp_usermeta WHERE user_id = 4000000000")
 
     def test_period_kept_if_the_write_fails(self):
         before = int(time.time()) - 7200
@@ -1145,7 +2108,7 @@ class Deactivation(unittest.TestCase):
         self.assertEqual(count_rows(), 1)
         self.assertEqual(recorded("/")[1]["route"], "front")
         self.assertEqual(wp("option", "get", "centobs_purge_pending", check=False), "")
-        self.assertEqual(wp("option", "get", "centobs_schema"), "1")
+        self.assertEqual(wp("option", "get", "centobs_schema"), "2")
 
     def test_deletion_when_the_table_is_missing_or_refuses(self):
         self.addCleanup(wp, "plugin", "install", f"/dist/{SLUG}.zip", "--force", "--activate")
@@ -1202,7 +2165,7 @@ class Schema(unittest.TestCase):
             echo table_exists( table() ) ? 'yes' : 'no';"""), "yes")
 
     def test_update_without_activation(self):
-        self.assertEqual(wp("option", "get", "centobs_schema"), "1")
+        self.assertEqual(wp("option", "get", "centobs_schema"), "2")
         sql(f"ALTER TABLE {TABLE} DROP COLUMN failed_logins")
         self.assertIn("table is missing or damaged", Browser().log_in("test-admin")(SETTINGS)[2])
         stream = wp("option", "get", "centobs_stream")
@@ -1211,9 +2174,43 @@ class Schema(unittest.TestCase):
         sql("UPDATE wp_options SET option_value = '0' WHERE option_name = 'centobs_schema'")
         self.assertEqual(visit("/")[0], 200)
         self.assertEqual(recorded("/")[1]["route"], "front")
-        self.assertEqual(wp("option", "get", "centobs_schema"), "1")
+        self.assertEqual(wp("option", "get", "centobs_schema"), "2")
         self.assertEqual(wp("option", "get", "centobs_stream"), stream)
         self.assertIn("centobs_cleanup", scheduled())
+
+    def test_update_from_the_first_version(self):
+        token = set_token()
+        with tempfile.TemporaryDirectory() as d:
+            files = [f"{SLUG}.php", "uninstall.php", "includes", "languages", "readme.txt", "LICENSE"]
+            subprocess.run(["git", "archive", "--format=zip", f"--prefix={SLUG}/", "-o", f"{d}/first.zip", "v0.1.0", *files], cwd=HERE.parent, check=True)
+            compose("cp", f"{d}/first.zip", "cli:/tmp/first.zip")
+        install = lambda path: (wp("plugin", "install", path, "--force"), time.sleep(3))  # PHP keeps the previous files for 2 seconds.
+        try:
+            install("/tmp/first.zip")
+            sql(f"DELETE FROM wp_options WHERE option_name IN ({', '.join(repr(name) for name in OFF)})")
+            sql("UPDATE wp_options SET option_value = '1' WHERE option_name = 'centobs_schema'")
+            before = last_id()
+            self.assertEqual(recorded("/?test_exception=1")[1]["fatal"], True)
+            self.assertEqual((wp("option", "get", "centobs_schema"), loaded_options()), ("1", {}))
+        finally:
+            install(f"/dist/{SLUG}.zip")
+        visit("/hello-world/")
+        self.assertEqual((wp("option", "get", "centobs_schema"), loaded_options()), ("2", OFF))
+        self.assertEqual(visit("/?test_client=1")[0], 500)
+        time.sleep(6)
+        code, _, body = pull(token, before)
+        found = [json.loads(line) for line in body.splitlines()]
+        self.assertEqual((code, [e["route"] for e in found if e["event_name"] == "request"]), (200, ["other", "page:post", "other"]))
+        self.assertEqual(set().union(*found) & MESSAGES, set())
+
+    def test_an_update_keeps_the_choices(self):
+        wp("option", "update", "centobs_admin_logins", "1")
+        try:
+            sql("UPDATE wp_options SET option_value = '1' WHERE option_name = 'centobs_schema'")
+            visit("/")
+            self.assertEqual((wp("option", "get", "centobs_schema"), loaded_options()), ("2", {**OFF, "centobs_admin_logins": "1"}))
+        finally:
+            wp("option", "update", "centobs_admin_logins", "0")
 
     def test_lost_daily_task_is_scheduled_again(self):
         wp("cron", "event", "delete", "centobs_cleanup")
@@ -1228,7 +2225,179 @@ class Schema(unittest.TestCase):
 
 
 class Messages(unittest.TestCase):
-    """The masking of error messages alone. Its own known limits are in message-cases.php."""
+    """The text of errors, off by default. The known limits of the masking are in message-cases.php."""
+
+    def setUp(self):
+        for option in ("centobs_error_messages", "centobs_php_warnings"):
+            wp("option", "update", option, "1")
+
+    def tearDown(self):
+        for option in ("centobs_error_messages", "centobs_php_warnings"):
+            wp("option", "update", option, "0")
+
+    def messages(self, *a, **k):
+        e = recorded(*a, **k)[1]
+        return {name: text for name, text in e.items() if name in MESSAGES}
+
+    def test_off_by_default(self):
+        for value in (None, "0", "yes"):
+            wp("option", "delete", "centobs_error_messages", check=False) if value is None else wp("option", "update", "centobs_error_messages", value)
+            for path in ("/?test_client=1", "/?test_mail=1", "/?test_errors=user", "/?test_memory=1"):
+                with self.subTest(value=value, path=path):
+                    self.assertEqual(self.messages(path), {})
+
+    def test_one_message_of_each_kind(self):
+        self.assertEqual(self.messages("/?test_client=1"), {"fatal_message": "Client Dupont unknown, see {email}"})
+        # The first one, however many there are.
+        self.assertEqual(self.messages("/?test_errors=notice,silenced,user,missing,storm"), {"warning_message": "Stock of {email} is low"})
+        self.assertEqual(self.messages("/?test_errors=missing,user"), {"warning_message": "Undefined array key {quoted}"})
+        self.assertEqual(self.messages("/?test_mail=2"), {"mail_message": "Could not instantiate mail function."})
+        self.assertRegex(self.messages("/?test_memory=1")["fatal_message"], r"^Allowed memory size of \d+ bytes exhausted \(tried to allocate \d+ bytes\)$")
+        # The text of a failed call often holds the full address: never kept.
+        self.assertEqual(self.messages("/?test_call=dns,closed,tls,invalid"), {})
+
+    def test_warnings_without_their_option(self):
+        wp("option", "update", "centobs_php_warnings", "0")
+        self.assertEqual(self.messages("/?test_errors=user"), {})
+
+    def test_what_the_visitor_sent(self):
+        hidden = {"fatal_message": "Client {request} unknown, see {email}"}
+        path = "/?test_client=1"
+        form = {"client": "Dupont"}
+        self.assertEqual(self.messages(path + "&client=DUPONT"), hidden)
+        self.assertEqual(self.messages(path + "&client=O%27Dupont"), hidden)
+        self.assertEqual(self.messages(path, form), hidden)
+        self.assertEqual(self.messages(path, form, method="PUT"), hidden)
+        self.assertEqual(self.messages("/wp-json/x" + path[1:], json.dumps(form).encode(), {"Content-Type": "application/json"}), hidden)
+        self.assertEqual(self.messages("/Du%70ont/" + path[1:]), hidden)
+        self.assertEqual(self.messages(path, headers={"Cookie": "client=Dupont"}), hidden)
+        self.assertEqual(self.messages(path, headers={"Referer": "https://example.org/dupont"}), hidden)
+        self.assertEqual(self.messages(path, headers={"X-Customer": "Dupont"}), hidden)
+        # A body that PHP does not read, although a plugin has filled $_POST since.
+        self.assertEqual(self.messages(path + "&test_filled=1", b"Dupont", {"Content-Type": "text/plain"}), hidden)
+
+    def test_what_the_visitor_sent_then_a_plugin_changed(self):
+        hidden = {"fatal_message": "Client {request} unknown, see {email}"}
+        path = "/?test_client=1&test_changed=1"
+        self.assertEqual(self.messages(path, *multipart("client", "Dupont")), hidden)
+        self.assertEqual(self.messages(path, *multipart("photo", "x", "Dupont.jpg")), hidden)
+        self.assertEqual(self.messages("/Dupont/" + path[1:]), hidden)
+        self.assertEqual(self.messages(path, headers={"Cookie": "client=Dupont"}), hidden)
+
+    def test_who_is_logged_in(self):
+        wp("user", "update", "test-editor", "--display_name=Marie Dupont")
+        try:
+            self.assertEqual(self.messages("/?test_client=1", browser=Browser().log_in("test-editor")),
+                             {"fatal_message": "Client {request} unknown, see {email}"})
+            # wp_logout() replaces the current account.
+            self.assertEqual(self.messages("/?test_client=1&test_logout=1", browser=Browser().log_in("test-editor")),
+                             {"fatal_message": "Client {request} unknown, see {email}"})
+        finally:
+            wp("user", "update", "test-editor", "--display_name=test-editor")
+
+    def test_no_message_if_it_cannot_be_compared(self):
+        # Otherwise, sending one field too many would switch the protection off.
+        for data in ({f"f{n}": f"v{n}" for n in range(501)}, {"x": "y " * 33000}):
+            code, e = recorded("/?test_client=1", data)
+            self.assertEqual((code, e["fatal_class"], "fatal_message" in e), (500, "DomainException", False))
+
+    def test_no_message_if_it_cannot_be_isolated(self):
+        for path in ("/?test_previous=1", "/?test_talkative=Dupont"):
+            self.assertEqual(self.messages(path), {})
+
+    # Each e-mail names another person or domain in one field. WordPress removes all of them but "to" from the data of the error.
+    MAIL = {"to": "a1@one.example", "headers": ["From: Shop <b2@two.example>", "Cc: c3@three.example", "Bcc: d4@four.example", "Reply-To: e5@five.example"]}
+
+    def refused_mails(self, cases):
+        """Messages recorded when a real mail server refuses these e-mails: (its answer, what differs from MAIL, command refused)."""
+        cases = [{**self.MAIL, **mail, "reply": f"{command}\n550 {text}"} for text, mail, command in cases]
+        return json.loads(php("""
+            add_action( 'phpmailer_init', function ( $mailer ) {
+                $mailer->isSMTP();
+                $mailer->Host = '127.0.0.1';
+                $mailer->Port = 2525;
+                $mailer->SMTPAuth = isset( $GLOBALS['test_login'] );
+                $mailer->Username = $GLOBALS['test_login'] ?? '';
+                $mailer->Password = 'x';
+            } );
+            $file   = wp_tempnam();
+            $server = proc_open( array( PHP_BINARY, WP_PLUGIN_DIR . '/neighbour-plugin/smtp.php', $file ), array(), $pipes );
+            for ( $i = 0; $i < 100 && ! ( $ready = @fsockopen( '127.0.0.1', 2525 ) ); $i++ ) {
+                usleep( 50000 );
+            }
+            fclose( $ready );
+            $found = array();
+            foreach ( json_decode( <<<'E'
+""" + json.dumps(cases) + """
+E, true ) as $mail ) {
+                file_put_contents( $file, $mail['reply'] );
+                $GLOBALS['test_login']        = $mail['login'] ?? null;
+                Request_State::$mail_failures = 0;
+                Request_State::$mail_message  = null;
+                $sent    = wp_mail( $mail['to'], 'Subject', 'Text', $mail['headers'] );
+                $found[] = $sent || 1 !== Request_State::$mail_failures ? 'not refused' : background_failures( false )['mail_message'] ?? null;
+            }
+            proc_terminate( $server );
+            unlink( $file );
+            echo wp_json_encode( $found );"""))
+
+    def test_message_about_a_correspondent(self):
+        # Mail servers repeat the name of an account, which has no recognisable shape. "In doubt" means no message.
+        person = "Jane Doe <jane.doe@dupont-martin.example>"
+        fields = {"to": {"to": person}, "second to": {"to": ["a1@one.example", person]}}
+        for n, field in enumerate(("From", "Cc", "Bcc", "Reply-To")):
+            headers = list(self.MAIL["headers"])
+            headers[n] = f"{field}: {person}"
+            fields[field] = {"headers": headers}
+        cases = []
+        for mail in fields.values():
+            for text in ("User jane.doe unknown", "no mailbox JANE here", "Doe: refused",
+                         "Host dupont-martin.example not found", "mx.DUPONT-MARTIN.example. down"):
+                cases += [(text, mail, "RCPT TO"), (text, mail, "MAIL FROM")]
+        accents = {"headers": ["Cc: =?UTF-8?Q?H=C3=A9l=C3=A8ne?= <c3@three.example>",
+                               "Bcc: \u00c9LODIE <d4@four.example>"]}
+        cases += [("User helene unknown", {"headers": ["Cc: H\u00e9l\u00e8ne <c3@three.example>"]}, "RCPT TO"), ("\u00e9lodie refused", accents, "RCPT TO"),
+                  ("one@x.example,jane.doe refused", {"to": person}, "RCPT TO"), ("one@x.example(jane.doe) refused", {"to": person}, "RCPT TO"),
+                  ("x refused", {"to": [f"a{n}@example.com" for n in range(51)]}, "RCPT TO")]
+        for login in ("jane.doe", "jane.doe@dupont-martin.example"):  # Account on the mail server.
+            cases += [("Sender address rejected: not owned by user jane.doe", {"login": login}, command) for command in ("MAIL FROM", "RCPT TO")]
+        cases.append(("dupont-martin.example disabled", {"login": "jane.doe@dupont-martin.example"}, "RCPT TO"))
+        for case, found in zip(cases, self.refused_mails(cases)):
+            self.assertIsNone(found, case)
+
+    def test_message_about_nobody(self):
+        full, janet = self.refused_mails([("Mailbox full", {"login": "shop"}, "RCPT TO"), ("Janet refused", {"to": "jane@one.example"}, "RCPT TO")])
+        self.assertRegex(full, r"^SMTP Error: The following recipients failed: \{email\} Mailbox full")
+        self.assertIn("Janet refused", janet)
+
+    def test_failure_reported_by_another_plugin(self):
+        # Without the mailer of this very e-mail, nobody knows who else it names.
+        self.assertEqual(self.failed_mail("User jane unknown", "b@example.com"), None)
+        self.assertEqual(self.failed_mail("User jane unknown", "b@example.com", "c@example.com"), None)
+        self.assertEqual(self.failed_mail("Mailbox full", "b@example.com", "b@example.com"), "Mailbox full")
+        self.assertEqual(self.failed_mail("x" * 70000, "b@example.com", "b@example.com"), None)
+        for to in (None, [["b@example.com"]], [], 5):
+            self.assertEqual(self.failed_mail("Mailbox full", to, "b@example.com"), None)
+
+    def failed_mail(self, text, to, in_mailer=None):
+        data = json.dumps([text, to, in_mailer])
+        return json.loads(php(f"list( $text, $to, $in_mailer ) = json_decode( <<<'E'\n{data}\nE, true );"
+                              "foreach ( array( 'PHPMailer', 'Exception' ) as $file ) { require_once ABSPATH . WPINC . \"/PHPMailer/$file.php\"; }"
+                              "if ( $in_mailer ) { $GLOBALS['phpmailer'] = new \\PHPMailer\\PHPMailer\\PHPMailer( true );"
+                              "$GLOBALS['phpmailer']->addAddress( $in_mailer ); }"
+                              "do_action( 'wp_mail_failed', new \\WP_Error( 'x', $text, array( 'to' => $to ) ) );"
+                              "do_action( 'wp_mail_failed', new \\WP_Error( 'x', 'second', array( 'to' => 'b@example.com' ) ) );"
+                              "echo wp_json_encode( background_failures( false )['mail_message'] ?? null );"))
+
+    def test_odd_failure(self):
+        self.assertEqual(php("do_action( 'wp_mail_failed' ); do_action( 'wp_mail_failed', 'x' ); count_mail_failure( new \\WP_Error( 'x', array( 'x' ) ) );"
+                             "echo wp_json_encode( background_failures( false ) );"), '{"mail_failures":3}')
+
+    def test_error_still_visible_to_other_plugins(self):
+        try:
+            FatalErrors("test_other_plugins_still_see_the_error").debug()
+        finally:
+            sql(f"DELETE FROM {TABLE} WHERE data LIKE '%secret-message%'")  # Not sent by the visitor there. See the Privacy class.
 
     def test_masking_alone(self):
         shell("cat > /tmp/message-cases.php", stdin=(HERE / "message-cases.php").read_text())
@@ -1248,6 +2417,22 @@ class KnownLimits(unittest.TestCase):
                 self.assertIn(visit(f"/hello-world/?{case}=1")[0], (200, 500))
                 self.assertEqual(events(before), [])
                 self.assertEqual(recorded("/hello-world/")[1]["route"], "page:post")
+
+    def test_failed_task_with_alternate_wp_cron(self):
+        # WordPress then runs the tasks inside a visit, in a function: nothing tells which hook is the task.
+        background = Background()
+        background.setUp()
+        wp("config", "set", "ALTERNATE_WP_CRON", "true", "--raw")
+        try:
+            time.sleep(3)
+            background.set_tasks("test_task_exception")
+            e = recorded("/hello-world/")[1]
+            self.assertTrue(e["fatal"])
+            self.assertNotIn("cron_hook", e)
+        finally:
+            wp("config", "delete", "ALTERNATE_WP_CRON")
+            time.sleep(3)
+            background.tearDown()
 
 
 class Settings(unittest.TestCase):
@@ -1294,23 +2479,28 @@ class Settings(unittest.TestCase):
         self.assertEqual(wp("option", "get", "centobs_fingerprint"), before)
 
     def test_options(self):
-        read = lambda: [wp("option", "get", f"centobs_{n}", check=False) for n in ("ip_list_enabled", "detect_threats")]
+        names = {"ip_list": "ip_list_enabled", "detect_threats": "detect_threats", "error_messages": "error_messages",
+                 "php_warnings": "php_warnings", "admin_logins": "admin_logins"}
+        read = lambda: {field for field, name in names.items() if wp("option", "get", f"centobs_{name}", check=False) == "1"}
+        shown = lambda page: {field for field in names if "checked" in re.search(rf'<input[^>]*name="{field}"[^>]*>', page)[0]}
         wp("option", "delete", "centobs_ip_list_enabled", check=False)
         page = self.admin(SETTINGS)[2]
-        boxes = {n: "checked" in re.search(rf'<input[^>]*name="{n}"[^>]*>', page)[0] for n in ("ip_list", "detect_threats")}
-        self.assertEqual(boxes, {"ip_list": False, "detect_threats": True})
-        for text in ("raw.githubusercontent.com", "IP address of your server"):
+        self.assertEqual(shown(page), {"detect_threats"})
+        for text in ("raw.githubusercontent.com", "IP address of your server", "This cannot be guaranteed", "Customer Smith not found",
+                     "Only if no other plugin", "single administrator"):
             self.assertIn(text, page)
         n = self.nonce(page, "centobs_save_options")
-        self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce=n, ip_list="1")[0], 302)
-        self.assertEqual(read(), ["1", "0"])
-        self.assertIn("centobs_update_ip_list", scheduled())
-        self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce="0000000000")[0], 403)
-        self.assertEqual(self.post(self.editor, "centobs_save_options", _wpnonce=n)[0], 403)
-        self.assertEqual(read(), ["1", "0"])
+        for ticked in ({"ip_list"}, {"error_messages"}, {"php_warnings"}, {"admin_logins"}, set(names), set()):
+            self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce=n, **dict.fromkeys(ticked, "1"))[0], 302)
+            self.assertEqual((read(), shown(self.admin(SETTINGS)[2])), (ticked, ticked))
+            self.assertEqual("centobs_update_ip_list" in scheduled(), "ip_list" in ticked)
+        everything = dict.fromkeys(names, "1")
+        self.assertEqual(self.post(self.admin, "centobs_save_options", _wpnonce="0000000000", **everything)[0], 403)
+        self.assertEqual(self.post(self.editor, "centobs_save_options", _wpnonce=n, **everything)[0], 403)
+        self.assertEqual(read(), set())
         self.post(self.admin, "centobs_save_options", _wpnonce=n, detect_threats="1")
-        self.assertEqual(read(), ["0", "1"])
-        self.assertNotIn("centobs_update_ip_list", scheduled())
+        self.assertEqual(read(), {"detect_threats"})
+        self.assertEqual(loaded_options(), OFF)
 
     def test_link_on_the_plugins_screen(self):
         # Right after activation, the administrator is on this screen.
@@ -1325,13 +2515,28 @@ class Settings(unittest.TestCase):
         for text in ("Central Observability Connector stores technical measurements", "malicious", "failed logins", "name of your theme"):
             self.assertIn(text, page)
 
+    def test_privacy_text_follows_the_options(self):
+        guide = lambda: self.admin("/wp-admin/options-privacy.php?tab=policyguide")[2]
+        texts = {"centobs_error_messages": ("You record the text of error messages", "but a name may remain"),
+                 "centobs_admin_logins": ("You record administrator logins", "without the name"), "centobs_php_warnings": ()}
+        for text in sum(texts.values(), ()):
+            self.assertNotIn(text, guide())
+        for option in texts:
+            wp("option", "update", option, "1")
+            try:
+                page = guide()
+                self.assertEqual({text for text in sum(texts.values(), ()) if text in page}, set(texts[option]))
+            finally:
+                wp("option", "update", option, "0")
+
     def test_french_translation(self):
         # Written directly: WordPress refuses a language whose own translation is not installed.
         sql("REPLACE INTO wp_options (option_name, option_value, autoload) VALUES ('WPLANG', 'fr_FR', 'yes')")
         try:
             page = self.admin(SETTINGS)[2]
-            for text in ("Dernier relevé", "Événements enregistrés", "Empreinte (64 caractères)"):
-                self.assertTrue(text in page, text)
+            for text in ("Dernier relevé", "Événements enregistrés", "Empreinte (64 caractères)",
+                         "Enregistrer le texte des messages d'erreur", "Compter les avertissements PHP", "Enregistrer les connexions des administrateurs"):
+                self.assertTrue(text in html.unescape(page), text)
         finally:
             sql("DELETE FROM wp_options WHERE option_name = 'WPLANG'")
 
@@ -1356,8 +2561,15 @@ class Failures(unittest.TestCase):
 class WithTheCollector(unittest.TestCase):
     def test_from_the_site_to_the_file(self):
         token = set_token()
-        for path in ("/hello-world/", "/", "/?test_exception=1", "/.env", "/wp-json/neighbour/v1/item/1/a", "/absent/") * 2:
+        php("remember_change( 'plugin_updated', 'shop/shop.php', 'failed' );")
+        for option in Privacy.OPTIONS:
+            wp("option", "update", option, "1")
+        Browser().log_in("test-admin")
+        for path in ("/hello-world/", "/", "/?test_exception=1", "/?test_call=closed", "/.env", "/wp-json/neighbour/v1/item/1/a", "/absent/",
+                     "/?test_client=1", "/?test_errors=missing", "/?test_mail=1", "/?test_memory=1") * 2:
             visit(path)
+        for option in Privacy.OPTIONS:
+            wp("option", "update", option, "0")
         visit("/wp-login.php", {"log": "x", "pwd": "x"})
         wp("option", "delete", "centobs_last_state", check=False)
         time.sleep(6)
@@ -1391,7 +2603,11 @@ class WithTheCollector(unittest.TestCase):
         ids = [e["event_id"] for e in lines]
         self.assertGreaterEqual(len(ids), 12)
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual({e["event_name"] for e in lines}, {"request", "login_failed", "site_state"})
+        self.assertEqual({e["event_name"] for e in lines}, {"request", "login_failed", "site_state", "site_change", "admin_login"})
+        self.assertIn("connect", [e.get("http_call_error") for e in lines])
+        self.assertLessEqual({"Client Dupont unknown, see {email}", "Undefined array key {quoted}", "Could not instantiate mail function."},
+                             {e.get(name) for e in lines for name in MESSAGES})
+        self.assertIn(("shop", "failed"), [(e.get("component"), e.get("outcome")) for e in lines])
 
 
 class ZUninstall(unittest.TestCase):
@@ -1414,6 +2630,7 @@ class ZUninstall(unittest.TestCase):
         self.assertEqual(visit("/")[0], 200)
         wp("plugin", "install", f"/dist/{SLUG}.zip", "--activate")
         self.assertEqual(recorded("/")[1]["route"], "front")
+        self.assertEqual(loaded_options(), OFF)
 
 
 if __name__ == "__main__":

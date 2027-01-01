@@ -18,11 +18,13 @@ const MESSAGE_CHARS          = 300;
 const MESSAGE_BYTES          = 1048576; // Above, there is no message.
 const EXAMINED_MESSAGE_BYTES = 4000;
 // Above these limits there is no message either: otherwise, sending one field too many would switch the comparison off.
-const KNOWN_VALUES = 500;
-const KNOWN_BYTES  = 65536;
-const FOLDED_BYTES = 524288; // One character can become eighteen.
-const WORD_BYTES   = 64; // A longer word is hidden without being compared: the cost of comparing grows with the cube of its length.
-const KNOWN_SPANS  = 5000; // Values that overlap can be found many thousand times: above, there is no message.
+const KNOWN_VALUES      = 500;
+const KNOWN_BYTES       = 65536;
+const FOLDED_BYTES      = 524288; // One character can become eighteen.
+const MAX_KEPT_REQUEST  = 262144; // Half of MAX_EXAMINED_BYTES, as hosts are compared with the request twice.
+const WORD_BYTES        = 64; // A longer word is hidden without being compared: the cost of comparing grows with the cube of its length.
+const CACHED_CHARACTERS = 4096; // Different characters of one text whose replacement is remembered.
+const KNOWN_SPANS       = 5000; // Values that overlap can be found many thousand times: above, there is no message.
 // Twice the most that was measured, 4.1 MB for the values and the message together; without KNOWN_SPANS it would be 33 MB. Running out of memory a second time would stop PHP before the shutdown functions of other plugins.
 const LEAST_FREE_MEMORY = 8388608;
 
@@ -36,7 +38,11 @@ const STATIC_SEGMENTS = array(
 // Sentences of PHP itself, without any free part.
 const FIXED_SENTENCES = '/^(?:Allowed memory size of \d{1,15} bytes exhausted \(tried to allocate \d{1,15} bytes\)|Maximum execution time of \d{1,6} seconds? exceeded)$/D';
 
-const VISITOR_HEADERS = array( 'REMOTE_ADDR', 'REMOTE_USER', 'PHP_AUTH_USER', 'PHP_AUTH_PW', 'HTTP_X_FORWARDED_FOR', 'HTTP_FORWARDED', 'HTTP_CLIENT_IP', 'HTTP_X_REAL_IP', 'HTTP_CF_CONNECTING_IP', 'HTTP_USER_AGENT', 'HTTP_X_WP_NONCE' );
+// Values of $_SERVER that say something about the visitor, along with visitor_headers().
+const VISITOR_VALUES = array( 'REMOTE_ADDR', 'REMOTE_USER', 'REDIRECT_REMOTE_USER', 'SSL_CLIENT_S_DN_CN', 'PHP_AUTH_USER', 'PHP_AUTH_PW' );
+// Headers that every browser or proxy sends, with ordinary words that would be hidden everywhere.
+const ORDINARY_HEADERS = '/^HTTP_(?:(?:ACCEPT|CONTENT_(?!DISPOSITION$)|IF_|SEC_|UPGRADE).*|CACHE_CONTROL|CONNECTION|DNT|EXPECT|KEEP_ALIVE|PRAGMA|PRIORITY|RANGE|SAVE_DATA|TE|(?:X_|FRONT_END_)?HTTPS|X_FORWARDED_(?:PORT|PROTO|SCHEME|SSL))$/D';
+const MAX_USERS        = 20;
 
 /**
  * The preg_ functions answer null or false after an error. Here an error always becomes an exception, hence no message.
@@ -146,6 +152,43 @@ function char_count( string $text ): int {
 }
 
 /**
+ * The text with each character outside ASCII replaced, one at a time. Never normalize a whole text that a visitor sent: the time
+ * grows with the square of the number of marks in a row, and 60 KB can take 8 seconds. A byte that is not UTF-8 counts as a character.
+ *
+ * @param string   $text   Text.
+ * @param callable $change Gives the replacement of one character.
+ * @throws \UnexpectedValueException After an error of the regex engine.
+ */
+function change_characters( string $text, callable $change ): string {
+	$known  = array();
+	$result = preg_replace_callback(
+		'/[\xC2-\xDF][\x80-\xBF]|[\xE0-\xEF][\x80-\xBF]{2}|[\xF0-\xF4][\x80-\xBF]{3}|[\x80-\xFF]/',
+		function ( array $m ) use ( &$known, $change ): string {
+			$new = $known[ $m[0] ] ?? $change( $m[0] );
+			if ( count( $known ) < CACHED_CHARACTERS ) {
+				$known[ $m[0] ] = $new;
+			}
+			return $new;
+		},
+		$text
+	);
+	if ( ! is_string( $result ) ) {
+		throw new \UnexpectedValueException( 'regex' );
+	}
+	return $result;
+}
+
+/**
+ * Text without accents, in linear time. The language matters: "ä" becomes "ae" in German.
+ *
+ * @param string $text Text.
+ */
+function without_accents( string $text ): string {
+	// Slow for a text with thousands of different characters. From U+3000 on, there are many, and none becomes a letter from a to z.
+	return change_characters( $text, fn( string $character ): string => strlen( $character ) > 1 && $character >= "\xE3" ? $character : remove_accents( $character, 'en_US' ) );
+}
+
+/**
  * Text without case or accents: "ÉLODIE" and "elodie" become the same.
  *
  * @param string $text Text.
@@ -154,13 +197,19 @@ function char_count( string $text ): int {
 function fold( string $text ): string {
 	if ( found_or_fail( '~[^\x00-\x7F]~u', $text ) ) {
 		$complete = class_exists( 'Normalizer' ) && function_exists( 'mb_convert_case' );
-		if ( $complete ) {
-			$text = (string) \Normalizer::normalize( mb_convert_case( $text, MB_CASE_FOLD, 'UTF-8' ), \Normalizer::FORM_KD );
-		}
-		$text = replace_or_fail( '~[\p{M}\p{Cf}]++~u', '', $text );
-		if ( function_exists( 'remove_accents' ) ) {
-			$text = remove_accents( $text, 'en_US' ); // The language matters: "ä" becomes "ae" in German.
-		}
+		$accents  = function_exists( 'remove_accents' );
+		$text     = change_characters(
+			$text,
+			function ( string $character ) use ( $complete, $accents ): string {
+				$plain = $complete ? \Normalizer::normalize( mb_convert_case( $character, MB_CASE_FOLD, 'UTF-8' ), \Normalizer::FORM_KD ) : $character;
+				if ( ! is_string( $plain ) ) {
+					throw new \UnexpectedValueException( 'letters' );
+				}
+				$plain = replace_or_fail( '~[\p{M}\p{Cf}]++~u', '', $plain );
+				// Slow, and only useful for the letters that have no decomposition ("ø"): WordPress has none outside these.
+				return $accents && ( ! $complete || found_or_fail( '~[\p{Latin}\p{Sc}]~u', $plain ) ) ? without_accents( $plain ) : $plain;
+			}
+		);
 		if ( ! $complete && found_or_fail( '~(?![\x00-\x7F])[\p{L}\p{N}]~u', $text ) ) {
 			throw new \UnexpectedValueException( 'letters' );
 		}
@@ -375,10 +424,16 @@ function render_masked( string $text, array $spans ): string {
 	return trim( $result . $first( substr( $text, $at ), $room ) );
 }
 
+/** Whether too little memory is left to compare anything, as after a memory error. */
+function memory_is_short(): bool {
+	$limit = wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) );
+	return $limit > 0 && $limit - memory_get_usage( true ) < LEAST_FREE_MEMORY;
+}
+
 /**
  * The text of an error without what may be personal, 300 characters at most, or null: record no message.
  *
- * The only function to call from elsewhere. Its order matters: after a memory error, nothing may be read or compared.
+ * The only function to call from elsewhere to mask a text. Its order matters: after a memory error, nothing may be read or compared.
  *
  * @param string                 $text  Text as PHP gives it (error_get_last(), warning) or message of a WP_Error.
  * @param array<int, mixed>|null $known For the tests only: values used instead of those of the request.
@@ -389,8 +444,7 @@ function mask_message( string $text, ?array $known = null ): ?string {
 		if ( null === $text || 1 === preg_match( FIXED_SENTENCES, $text ) ) {
 			return $text;
 		}
-		$limit = wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) );
-		if ( $limit > 0 && $limit - memory_get_usage( true ) < LEAST_FREE_MEMORY ) {
+		if ( memory_is_short() ) {
 			return null;
 		}
 		$known ??= known_request_values();
@@ -465,33 +519,97 @@ function address_values( string $address ): array {
 }
 
 /**
+ * The headers of the request, except the ordinary ones.
+ *
+ * @param array<int|string, mixed> $server Content of $_SERVER.
+ * @return array<int|string, mixed>
+ */
+function visitor_headers( array $server ): array {
+	return array_filter( $server, fn( $name ) => str_starts_with( (string) $name, 'HTTP_' ) && ! preg_match( ORDINARY_HEADERS, (string) $name ), ARRAY_FILTER_USE_KEY );
+}
+
+/**
+ * Remembers the current account, each time it changes: after wp_logout(), its name can still be in a message. In memory only.
+ * Not wp_get_current_user(): no query after a fatal error.
+ */
+function remember_user(): void {
+	$user = $GLOBALS['current_user'] ?? null;
+	if ( $user instanceof \WP_User && $user->ID && count( Request_State::$users ) <= MAX_USERS ) {
+		Request_State::$users[ $user->ID ] = $user;
+	}
+}
+
+/**
+ * Size of the texts in some values, at any depth, plus 64 bytes for each value.
+ *
+ * @param array<int|string, mixed> $values Values or arrays of values.
+ */
+function size_of_values( array $values ): int {
+	$size = 0;
+	foreach ( $values as $value ) {
+		$size += 64 + ( is_array( $value ) ? size_of_values( $value ) : ( is_string( $value ) ? strlen( $value ) : 0 ) );
+	}
+	return $size;
+}
+
+/**
+ * The request as PHP received it: $_GET, $_POST, $_COOKIE, $_FILES and $_SERVER. Other plugins change these, or empty them once a form
+ * is handled, and a value must be recognised even then. In memory only. Null if it is too large: WordPress soon replaces the values by
+ * others, with slashes, and this copy would then double the memory of a large form. Nothing can be shown for certain in that case.
+ *
+ * @param bool $keep True to keep the current one, once, when this plugin is loaded.
+ * @return array<int, array<int|string, mixed>>|null
+ */
+function original_request( bool $keep = false ): ?array {
+	static $original = array( array(), array(), array(), array(), array() );
+	if ( $keep ) {
+		// phpcs:ignore WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- only compared with a text, to hide what it contains.
+		$original = array( $_GET, $_POST, $_COOKIE, $_FILES, $_SERVER );
+		$original = size_of_values( $original ) > MAX_KEPT_REQUEST ? null : $original;
+	}
+	return $original;
+}
+
+/**
  * What the visitor sent, and who is logged in, to be compared with a message. Only read in memory, never recorded.
  * Null if there is too much of it, or if part of it cannot be read: there must be no message then.
+ * The names of the fields, of the cookies and of the headers are not compared: a form usually chooses them, not the visitor.
  *
  * @param string|null $body Body of the request; read from PHP by default.
  * @return string[]|null
  */
 function known_request_values( ?string $body = null ): ?array {
+	$original = original_request();
+	remember_user();
+	if ( null === $original || count( Request_State::$users ) > MAX_USERS ) {
+		return null;
+	}
 	try {
 		// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- the raw values are only compared with a text, to hide them.
-		$server  = array_filter( $_SERVER, 'is_string' );
-		$sources = array( $_GET, $_POST, $_COOKIE, array_intersect_key( $server, array_flip( VISITOR_HEADERS ) ) );
-		foreach ( $_FILES as $file ) {
-			$sources[] = array( $file['name'] ?? null, $file['full_path'] ?? null );
+		$sources = array();
+		foreach ( array( $original, array( $_GET, $_POST, $_COOKIE, $_FILES, $_SERVER ) ) as list( $get, $post, $cookies, $files, $server ) ) {
+			$server = array_filter( $server, 'is_string' );
+			array_push( $sources, $get, $post, $cookies, array_intersect_key( $server, array_flip( VISITOR_VALUES ) ) );
+			// The name of our own site is not personal. The headers left out here are read below, or are already in $_COOKIE.
+			$own       = array( $server['HTTP_HOST'] ?? '' );
+			$elsewhere = array_flip( array( 'HTTP_HOST', 'HTTP_COOKIE', 'HTTP_REFERER', 'HTTP_ORIGIN', 'HTTP_AUTHORIZATION' ) );
+			$sources[] = array_diff( array_diff_key( visitor_headers( $server ), $elsewhere ), $own );
+			$sources[] = array_diff( address_values( $server['HTTP_REFERER'] ?? '' ), $own );
+			$sources[] = array_diff( address_values( $server['HTTP_ORIGIN'] ?? '' ), $own );
+			foreach ( $files as $file ) {
+				$sources[] = array( $file['name'] ?? null, $file['full_path'] ?? null );
+			}
+			$sources[] = address_values( $server['REQUEST_URI'] ?? '' );
+			$sources[] = address_values( '?' . ( $server['QUERY_STRING'] ?? '' ) );
+			$login     = explode( ' ', $server['HTTP_AUTHORIZATION'] ?? $server['REDIRECT_HTTP_AUTHORIZATION'] ?? '', 2 );
+			$sources[] = $login[1] ?? $login[0];
+			if ( 'basic' === strtolower( $login[0] ) ) {
+				$sources[] = explode( ':', (string) base64_decode( $login[1] ?? '' ), 2 ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- name and password of basic authentication.
+			}
 		}
-		$sources[] = address_values( $server['REQUEST_URI'] ?? '' );
-		$sources[] = address_values( '?' . ( $server['QUERY_STRING'] ?? '' ) );
-		// The name of our own site is not personal.
-		$sources[] = array_diff( address_values( $server['HTTP_REFERER'] ?? '' ), array( $server['HTTP_HOST'] ?? '' ) );
-
-		$login     = explode( ' ', $server['HTTP_AUTHORIZATION'] ?? $server['REDIRECT_HTTP_AUTHORIZATION'] ?? '', 2 );
-		$sources[] = $login[1] ?? $login[0];
-		if ( 'basic' === strtolower( $login[0] ) ) {
-			$sources[] = explode( ':', (string) base64_decode( $login[1] ?? '' ), 2 ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- name and password of basic authentication.
-		}
-		// PHP only fills $_POST with forms sent by POST.
+		// PHP only fills $_POST with forms sent by POST. A plugin can fill it since, without reading everything.
 		$type = strtolower( $server['CONTENT_TYPE'] ?? '' );
-		if ( ! $_POST || str_contains( $type, 'json' ) ) {
+		if ( ! $original[1] || str_contains( $type, 'json' ) ) {
 			$body ??= file_get_contents( 'php://input', false, null, 0, KNOWN_BYTES + 1 );
 			if ( ! is_string( $body ) ) {
 				return null;
@@ -499,8 +617,7 @@ function known_request_values( ?string $body = null ): ?array {
 			$sources[] = str_contains( $type, 'form-urlencoded' ) ? address_values( '?' . $body ) : $body;
 		}
 		// phpcs:enable
-		$user = $GLOBALS['current_user'] ?? null; // Not wp_get_current_user(): no query after a fatal error.
-		if ( $user instanceof \WP_User ) {
+		foreach ( Request_State::$users as $user ) {
 			foreach ( array( 'user_login', 'user_email', 'display_name', 'user_nicename' ) as $field ) {
 				$sources[] = $user->data->$field ?? null;
 			}

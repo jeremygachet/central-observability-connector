@@ -32,6 +32,7 @@ Some names chosen by you or your developers can appear:
   secret there. **A path that a plugin adds under a WordPress route, such as `/wp/v2/posts/smith`, is not told apart from WordPress and
   can be recorded in full**;
 - the folder name of your theme;
+- the name of the hook of a scheduled task that failed, such as `shop_send_reminders`. Parts that look like an identifier are redacted;
 - after a fatal error, the class of the exception and the plugin or theme file, such as `plugins/shop-for-smith/cart.php`. A file in a
   `cache`, `tmp` or `uploads` folder is recorded as `other`.
 
@@ -89,7 +90,7 @@ To change the token, repeat steps 1 and 2 with a new file, then restart the coll
 | `--url`, `--site`, `--token`, `--state` | required | Address of the site, name added to events, token file, cursor file |
 | `--output FILE` | standard output | File of JSON lines |
 | `--interval SECONDS` | 60 | Time between two pulls; grows up to 15 minutes after failures |
-| `--limit N` | 1000 | Events per page, 5000 at most |
+| `--limit N` | 1000 | Events per page, 5000 at most. The site sends 1,000 at a time at most, and says if there are more |
 | `--bearer` | off | Sends the token in `Authorization: Bearer`. Some login plugins then refuse the request |
 | `--once` | off | Pulls once, then stops |
 | `--allow-http` | off | For tests on 127.0.0.1 only |
@@ -133,7 +134,8 @@ if ( 'https' === ( $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '' ) ) {
 - The list of malicious addresses only has IPv4 addresses. Behind a proxy, WordPress may see the address of the proxy: `ip_reputation`
   then stays absent. `X-Forwarded-For` is ignored, as anyone can forge it.
 - Not recorded: errors before the plugin is loaded, a request during which another plugin calls `exit` in the `shutdown` action or forgets
-  an open transaction, and WP-CLI commands.
+  an open transaction, and WP-CLI commands, except the changes they make to the site (`site_change`). With `ALTERNATE_WP_CRON`, a
+  scheduled task that ends in a fatal error is recorded without its name.
 - If a backup locks the table, a page waits one second at most, then nothing is recorded for a minute, and so on until the lock ends. If
   the uploads folder is not writable, or is on remote storage, this pause cannot be noted and each page waits its second. On remote
   storage the list of malicious addresses is not available either.

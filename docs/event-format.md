@@ -29,6 +29,7 @@ Three kinds of text are used below:
 - **message**: the text of an error, masked by the plugin, only if the option for messages is on. 1 to 300 characters, on one line,
   removed if invalid: also when it holds a control or invisible format character, a lone surrogate, or a recognised shape of e-mail
   address, link or IPv4 address. These shapes are a second barrier, not a guarantee, and IPv6 addresses are not looked for.
+  The plugin hides the values that the visitor sent; the names of the fields are not compared.
 - **version**: 40 characters at most, letters, digits, `_ . + ~ -`.
 
 ## `request`: one request handled by PHP
@@ -50,20 +51,20 @@ Three kinds of text are used below:
 | `fatal_stack` | list of texts | Only if `fatal`: 1 to 10 frames, innermost first, each `<file>(<line>)`, for example `plugins/a/b.php(12)`; no `other`, no `outside`, no function, no argument |
 | `threat` | text | Only if an attack is recognised: `sql_injection`, `code_injection`, `path_traversal`, `xss`, `webshell`, `jndi`, `enumeration`, `scanner` |
 | `ip_reputation` | text | Only if the address is listed: `malicious` (IPsum score of 3 or more) or `suspicious` (score 1 or 2) |
-| `warnings` | integer | PHP warnings not silenced with `@`, only if their option is on; 10,000,000 at most |
+| `warnings` | integer | PHP warnings not silenced with `@`, only if their option is on and there is at least one; 10,000,000 at most. Not seen: those before this plugin is loaded, those of WP-CLI, and those that an error handler installed later keeps for itself. If another error handler is already there when this plugin is loaded, warnings are not counted at all |
 | `warning_type` | text | Of the first warning: `E_WARNING` or `E_USER_WARNING` |
 | `warning_file` | file | Of the first warning |
 | `warning_line` | integer | Of the first warning, 10,000,000 at most |
 | `warning_message` | message | Of the first warning |
-| `http_calls` | integer | Blocking outgoing HTTP calls, 1,000,000 at most |
+| `http_calls` | integer | Blocking outgoing HTTP calls made with the functions of WordPress, not directly with cURL; 1,000,000 at most |
 | `http_calls_failed` | integer | Of these, failed or answered with 400 or more; 1,000,000 at most |
 | `http_calls_ms` | number | Time spent in these calls, 86,400,000 at most |
-| `http_call_host` | text | Host of the worst call (a failure first, then the slowest), only if it failed or took 1 second or more. Lower case, 253 characters at most; labels of `a-z 0-9 _ -` or `{redacted}`; `ip` for an IP address; the last label is never a number, decimal or hexadecimal (`0x…`); `{request}` for a host sent by the visitor. Removed if invalid |
+| `http_call_host` | text | Host of the worst call (a failure first, then the slowest), only if it failed or took 1 second or more. Lower case, 253 characters at most; labels of `a-z 0-9 _ -` or `{redacted}`; `ip` for an IP address; the last label is never a number, decimal or hexadecimal (`0x…`); `{request}` for a host sent by the visitor, a part of one (`api.example.com` after `example.com`), or one built from a value sent (`jane-doe.example.com` after `jane-doe`, `Jane Doe` or `jané_doe`, but not after `janedoe` or `jane-doe-shop`: every part but the last two is compared, except words such as `www` or `api`; letters written out in another way are not recognised: `joerg-mueller` for "Jörg Müller"), for a request too large to be compared, and for every host during an XML-RPC request. Only the current request is compared: a host given earlier, and called later by WP-Cron, is recorded. Removed if invalid |
 | `http_call_ms` | number | Duration of that call, 86,400,000 at most |
 | `http_call_error` | text | If that call failed: `timeout`, `dns`, `connect`, `tls`, `blocked`, `other`, or the status code from 400 (`"503"`) |
 | `mail_failures` | integer | E-mails that WordPress could not hand over, 1,000,000 at most |
-| `mail_message` | message | Of the first failed e-mail |
-| `cron_hook` | text | Scheduled task running at a fatal error, or that failed to be rescheduled. 80 characters of `A-Z a-z 0-9 _ . / -` and `{redacted}` at most, or `other`. Removed if invalid |
+| `mail_message` | message | Of the first failed e-mail. Absent if it repeats, outside an address, a name or a domain of the sender, of a recipient, of a copy, of the reply address or of the login of the mail server ("user jane.doe unknown"), or if these are not known for certain, as with some plugins that send e-mails themselves. A login that is an ordinary word (`smtp`, `error`) makes it absent whenever the text contains that word |
+| `cron_hook` | text | Scheduled task running at a fatal error, or the first that could not be rescheduled or removed. 80 characters of `A-Z a-z 0-9 _ . / -` and `{redacted}` at most, or `other`. The name is chosen by the developer of the site or of a plugin. Not known with `ALTERNATE_WP_CRON`. Removed if invalid |
 | `cron_errors` | integer | Scheduled tasks that could not be rescheduled or removed, 1,000,000 at most |
 | `db_ms` | number | Time in the database, only if the site already sets `SAVEQUERIES`; 86,400,000 at most |
 
@@ -96,22 +97,30 @@ The name that was tried is never kept.
 | `buffer_rows` | integer | Rows waiting in the site |
 | `buffer_dropped` | integer | Events deleted before they were pulled, since the previous state. An estimate based on row numbers |
 | `ip_list_age_h` | integer | Only if the list was downloaded: age in hours |
-| `administrators` | integer | Accounts with the `administrator` role, read from the database; 1,000,000,000 at most |
+| `administrators` | integer | Accounts with the `administrator` role, read from the database; another role with the same rights is not counted; 1,000,000,000 at most |
 | `plugin_version` | version | Version of this plugin |
 
 ## `site_change`: something was changed on the site
 
-Never who did it. 20 per request at most.
+Never who did it. 20 per request at most, WP-CLI commands included.
+
+Not seen: files changed without WordPress (FTP, a hacker), direct writes to the database, a command run with `--skip-plugins`, a
+single update whose download fails, and the deactivation of this plugin itself: **alert on silence too**.
 
 | Field | Type | Content |
 |---|---|---|
 | `change` | text | `administrator_added`, `plugin_activated`, `plugin_deactivated`, `plugin_installed`, `plugin_updated`, `plugin_deleted`, `theme_switched`, `theme_installed`, `theme_updated`, `theme_deleted`, `core_updated` or `file_editor_used` (a save was asked for in the file editor) |
 | `component` | text | Folder of the plugin or theme, or file name of a plugin without a folder. 100 characters of `A-Z a-z 0-9 _ . -` at most, not starting with a dot, without `..`. Removed if invalid |
-| `outcome` | text | `ok` or `failed`, absent when unknown |
+| `outcome` | text | `ok` or `failed`, absent when unknown: when several updates are made at once, WordPress only gives the last result |
+
+A plugin or theme replaced by an uploaded zip is `plugin_installed` or `theme_installed`. An automatic update of WordPress that fails
+and is then undone gives two `core_updated` with `ok`: compare with `wp_version`. When WordPress undoes the automatic update of a
+plugin that causes a fatal error, only `plugin_updated` with `ok` is seen. A parent theme installed along with its child is not seen.
 
 ## `admin_login`: an administrator logged in
 
-Only if its option is on. No name, number or address.
+Only if its option is on. No name, number or address. Counts the accounts that can manage the site (`manage_options`), before any
+second factor asked by another plugin. Application passwords are not seen.
 
 | Field | Type | Content |
 |---|---|---|
@@ -131,7 +140,7 @@ Renaming or removing a field, or changing its meaning, increases `schema_version
 | Parameter | Content |
 |---|---|
 | `after` | Last row number received, 0 at first |
-| `limit` | 1 to 5000, 1000 by default |
+| `limit` | 1 to 5000, 1000 by default. A page never holds more than 1000 events, or 1 KB per event asked |
 | `stream` | Stream received last, empty at first |
 | `checkpoint` | Checkpoint received last, 0 at first |
 

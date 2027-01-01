@@ -9,7 +9,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"POT-Creation-Date: 2026-12-31T18:13:15+00:00\n"
+"POT-Creation-Date: 2026-12-31T22:50:04+00:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "X-Generator: WP-CLI 2.12.0\n"
 "X-Domain: central-observability-connector\n"
@@ -39,47 +39,47 @@ msgstr ""
 msgid "https://github.com/jeremygachet"
 msgstr ""
 
-#: includes/environment.php:51
+#: includes/environment.php:54
 msgid "Multisite is not supported."
 msgstr ""
 
-#: includes/environment.php:53
+#: includes/environment.php:56
 msgid "A 64-bit version of PHP is required."
 msgstr ""
 
-#: includes/environment.php:55
+#: includes/environment.php:58
 msgid "Another plugin or the wp-content/db.php file replaces the usual database access."
 msgstr ""
 
-#: includes/environment.php:57
+#: includes/environment.php:60
 msgid "A MySQL or MariaDB database opened with mysqli is required."
 msgstr ""
 
-#: includes/environment.php:70
+#: includes/environment.php:73
 msgid "Central Observability Connector is stopped and records nothing."
 msgstr ""
 
-#: includes/environment.php:72
+#: includes/environment.php:75
 msgid "Undo that change, or deactivate the plugin."
 msgstr ""
 
-#: includes/environment.php:89
+#: includes/environment.php:92
 msgid "Central Observability Connector cannot be activated here."
 msgstr ""
 
-#: includes/environment.php:129
+#: includes/environment.php:132
 msgid "Central Observability Connector is deactivated, but its table is locked, probably by a backup, and could not be emptied. Its measurements stay in the database until you activate the plugin again, or delete it."
 msgstr ""
 
-#: includes/environment.php:142
+#: includes/environment.php:145
 msgid "Measurements not deleted"
 msgstr ""
 
-#: includes/environment.php:146
+#: includes/environment.php:149
 msgid "Back to the plugins"
 msgstr ""
 
-#: includes/pull.php:95
+#: includesull.php:96
 msgid "The table is missing or locked."
 msgstr ""
 
@@ -92,195 +92,235 @@ msgid "Settings"
 msgstr ""
 
 #: includes/settings.php:32
-msgid "Central Observability Connector stores technical measurements in your database: date, kind of page, duration, status code, PHP errors with their file, category of a recognised attack, number of failed logins, versions, name of your theme and, if you turn on the list of malicious addresses, whether the address of the visitor is on it (\"malicious\" or \"suspicious\"). It stores no IP address, page address, browser name, user name or cookie. That list is downloaded by your server; visitors' addresses are not sent to anyone."
+msgid "Central Observability Connector stores technical measurements in your database: date, kind of page, duration, status code, PHP errors with their file, number of e-mails that could not be sent, name of a server that your site calls and that fails or is slow, name of a scheduled task that fails, category of a recognised attack, number of failed logins, changes to plugins, themes and WordPress, number of administrators, versions, name of your theme and, if you turn on the list of malicious addresses, whether the address of the visitor is on it (\"malicious\" or \"suspicious\"). It stores no IP address, page address, browser name, user name or cookie. That list is downloaded by your server; visitors' addresses are not sent to anyone."
 msgstr ""
 
 #: includes/settings.php:33
-msgid "Suggested text:"
-msgstr ""
-
-#: includes/settings.php:34
 msgid "To keep this site working and secure, we record technical measurements about each request: its date, the kind of page, how long it took, whether it failed and whether a login failed. Your IP address and the address you request may be compared, in memory only, with descriptions of known attacks and a list of malicious addresses. They are not stored: only the category of the attack, or the word \"malicious\" or \"suspicious\", is. The measurements are deleted from this site after about three days and may be copied to our monitoring system."
 msgstr ""
 
-#: includes/settings.php:41
+#: includes/settings.php:35
+msgid "You record the text of error messages. What looks personal is masked first, but a message can still contain a name or another personal detail read from your database."
+msgstr ""
+
+#: includes/settings.php:36
+msgid "We also record the text of errors. E-mail addresses, IP addresses, links, long numbers and what you typed are masked first, but a name may remain."
+msgstr ""
+
+#: includes/settings.php:39
+msgid "You record administrator logins: their date and time and, if you use the list of malicious addresses, whether the address is on it. No name is stored. If your site has a single administrator, these dates still say when that person works."
+msgstr ""
+
+#: includes/settings.php:40
+msgid "When an administrator logs in, we record the date and time, without the name."
+msgstr ""
+
+#: includes/settings.php:46
+msgid "Suggested text:"
+msgstr ""
+
+#: includes/settings.php:53
 msgid "Only administrators can do this."
 msgstr ""
 
-#: includes/settings.php:111
+#: includes/settings.php:126
 msgid "download failed"
 msgstr ""
 
-#: includes/settings.php:112
+#: includes/settings.php:127
 msgid "list too large"
 msgstr ""
 
-#: includes/settings.php:113
+#: includes/settings.php:128
 msgid "list unusually short"
 msgstr ""
 
-#: includes/settings.php:114
+#: includes/settings.php:129
 msgid "unexpected content"
 msgstr ""
 
-#: includes/settings.php:115
+#: includes/settings.php:130
 msgid "the uploads folder is not writable"
 msgstr ""
 
-#: includes/settings.php:117
+#: includes/settings.php:132
 msgid "unexpected error"
 msgstr ""
 
-#: includes/settings.php:127
+#: includes/settings.php:142
 msgid "Off"
 msgstr ""
 
-#: includes/settings.php:130
+#: includes/settings.php:145
 msgid "Not downloaded yet."
 msgstr ""
 
 #. translators: %s: date and time.
-#: includes/settings.php:132
+#: includes/settings.php:147
 #, php-format
 msgid "Updated on %s."
 msgstr ""
 
 #. translators: %s: reason, for example "download failed".
-#: includes/settings.php:135
+#: includes/settings.php:150
 #, php-format
 msgid "The last attempt was refused (%s)."
 msgstr ""
 
-#: includes/settings.php:143
+#: includes/settings.php:158
 msgid "Fingerprint saved. The collector can now pull the measurements."
 msgstr ""
 
-#: includes/settings.php:144
+#: includes/settings.php:159
 msgid "This is not a fingerprint. Copy the 64 characters (digits and letters a to f) shown by the collector."
 msgstr ""
 
-#: includes/settings.php:145
+#: includes/settings.php:160
 msgid "Options saved."
 msgstr ""
 
-#: includes/settings.php:146
+#: includes/settings.php:161
 msgid "Access revoked. Nobody can pull the measurements any more."
 msgstr ""
 
-#: includes/settings.php:151
+#: includes/settings.php:166
 msgid "WordPress does not see this page as HTTPS, so every pull is refused. If the site is behind a proxy, see \"HTTPS behind a proxy\" in the FAQ of the plugin."
 msgstr ""
 
-#: includes/settings.php:163
+#: includes/settings.php:178
 msgid "The table is missing or damaged: nothing is recorded. Deactivate the plugin, then activate it again."
 msgstr ""
 
 #. translators: %s: name of a cache plugin, or "other".
-#: includes/settings.php:168
+#: includes/settings.php:183
 msgid "None detected"
 msgstr ""
 
 #. translators: %s: name of a cache plugin, or "other".
-#: includes/settings.php:168
+#: includes/settings.php:183
 #, php-format
 msgid "%s: pages served by this cache are not recorded"
 msgstr ""
 
-#: includes/settings.php:170
+#: includes/settings.php:185
 msgid "Collector access"
 msgstr ""
 
-#: includes/settings.php:170
+#: includes/settings.php:185
 msgid "Authorised"
 msgstr ""
 
-#: includes/settings.php:170
+#: includes/settings.php:185
 msgid "Not authorised yet"
 msgstr ""
 
-#: includes/settings.php:171
+#: includes/settings.php:186
 msgid "Last pull"
 msgstr ""
 
-#: includes/settings.php:171
+#: includes/settings.php:186
 msgid "Never"
 msgstr ""
 
-#: includes/settings.php:172
+#: includes/settings.php:187
 msgid "Events stored"
 msgstr ""
 
-#: includes/settings.php:172
+#: includes/settings.php:187
 msgid "Table busy, try again in a moment"
 msgstr ""
 
-#: includes/settings.php:174
+#: includes/settings.php:189
 msgid "Deletion"
 msgstr ""
 
 #. translators: 1: number of days, 2: number of rows.
-#: includes/settings.php:176
+#: includes/settings.php:191
 #, php-format
 msgid "At the first cleanup after %1$d days, or beyond %2$s rows"
 msgstr ""
 
-#: includes/settings.php:178
+#: includes/settings.php:193
 msgid "List of malicious addresses"
 msgstr ""
 
-#: includes/settings.php:179
+#: includes/settings.php:194
 msgid "Page cache"
 msgstr ""
 
-#: includes/settings.php:203
+#: includes/settings.php:237
 msgid "Recognise known attacks in the requested address"
 msgstr ""
 
-#: includes/settings.php:204
+#: includes/settings.php:238
 msgid "Everything happens on this site. Only the name of the category is stored, never the address. Nothing is blocked."
 msgstr ""
 
-#: includes/settings.php:206
+#: includes/settings.php:243
 msgid "Compare visitors' IP addresses with a public list of malicious addresses"
 msgstr ""
 
-#: includes/settings.php:208
+#: includes/settings.php:245
 msgid "Once a day, your server downloads the IPsum list from GitHub (raw.githubusercontent.com). GitHub sees the IP address of your server, the time and the name \"central-observability-connector\". It receives neither your site address nor your visitors' addresses: the comparison happens here, and the address is then forgotten. Unticking the box deletes the list."
 msgstr ""
 
-#: includes/settings.php:211
+#: includes/settings.php:251
+msgid "Count PHP warnings"
+msgstr ""
+
+#: includes/settings.php:252
+msgid "For each request: how many, and the file and line of the first one. Notices and deprecations are not counted. Only if no other plugin handles PHP errors before this one: otherwise nothing is counted, so as not to disturb it."
+msgstr ""
+
+#: includes/settings.php:257
+msgid "Record the text of error messages"
+msgstr ""
+
+#: includes/settings.php:259
+msgid "The text of fatal errors, of the first e-mail that could not be sent and, if you count them, of the first PHP warning. These are masked first: e-mail and IP addresses, links, file paths, quoted text, long codes, numbers of four digits or more, and the words that the visitor sent. This cannot be guaranteed: a message can still contain a name or a postal address read from your database, for example \"Customer Smith not found\". Turn it on only if your privacy policy allows it. Messages are deleted from this site after about three days, and stay in your monitoring system as long as you decide. Unticking the box stops new ones; those already stored follow the same delay."
+msgstr ""
+
+#: includes/settings.php:264
+msgid "Record administrator logins"
+msgstr ""
+
+#: includes/settings.php:265
+msgid "The date and time of each login and, if you use the list of malicious addresses, whether the address is on it. Never the name or the address. If your site has a single administrator, this still shows when that person works."
+msgstr ""
+
+#: includes/settings.php:267
 msgid "Save options"
 msgstr ""
 
-#: includes/settings.php:219
+#: includes/settings.php:275
 msgid "Paste the fingerprint shown by \"collector.py --new-token\". It is not a secret: it lets the site recognise the token, not find it."
 msgstr ""
 
-#: includes/settings.php:220
+#: includes/settings.php:276
 msgid "Fingerprint (64 characters)"
 msgstr ""
 
-#: includes/settings.php:223
+#: includes/settings.php:279
 msgid "Save"
 msgstr ""
 
-#: includes/settings.php:227
+#: includes/settings.php:283
 msgid "Revoke access"
 msgstr ""
 
-#: includes/settings.php:239
-msgid "This plugin records how long pages take, errors and the state of the site. It stores no page address, search, IP address, name or e-mail."
+#: includes/settings.php:295
+msgid "This plugin records how long pages take, errors and the state of the site. By default, it stores no page address, search, IP address, name or e-mail."
 msgstr ""
 
-#: includes/settings.php:240
+#: includes/settings.php:296
 msgid "Status"
 msgstr ""
 
-#: includes/settings.php:242
+#: includes/settings.php:298
 msgid "Options"
 msgstr ""
 
-#: includes/settings.php:244
+#: includes/settings.php:300
 msgid "Collector"
 msgstr ""
 

@@ -33,6 +33,104 @@ final class Request_State {
 	public static int $failed_logins = 0;
 
 	/**
+	 * E-mails that WordPress could not hand over.
+	 *
+	 * @var int
+	 */
+	public static int $mail_failures = 0;
+
+	/**
+	 * Text of the first failure, as WordPress gave it. In memory only, and only if messages are recorded.
+	 *
+	 * @var string|null
+	 */
+	public static ?string $mail_message = null;
+
+	/**
+	 * Scheduled tasks that WordPress could not reschedule or remove.
+	 *
+	 * @var int
+	 */
+	public static int $cron_errors = 0;
+
+	/**
+	 * Name of the first of these tasks, as recorded.
+	 *
+	 * @var string|null
+	 */
+	public static ?string $cron_hook = null;
+
+	/**
+	 * Start of the outgoing HTTP call in progress, in nanoseconds.
+	 *
+	 * @var int|null
+	 */
+	public static ?int $call_started = null;
+
+	/**
+	 * Outgoing HTTP calls that ended.
+	 *
+	 * @var int
+	 */
+	public static int $calls = 0;
+
+	/**
+	 * Of these, those that failed.
+	 *
+	 * @var int
+	 */
+	public static int $calls_failed = 0;
+
+	/**
+	 * Time spent in all of them, in milliseconds.
+	 *
+	 * @var float
+	 */
+	public static float $calls_ms = 0.0;
+
+	/**
+	 * The worst one: a failure first, then the slowest. Its host is as it was called, not as recorded.
+	 *
+	 * @var array{error: string|null, ms: float, host: string}|null
+	 */
+	public static ?array $worst_call = null;
+
+	/**
+	 * PHP warnings that were not silenced.
+	 *
+	 * @var int
+	 */
+	public static int $warnings = 0;
+
+	/**
+	 * The first one, as PHP gave it. In memory only.
+	 *
+	 * @var array{type: string, file: string, line: int, message: string|null}|null
+	 */
+	public static ?array $first_warning = null;
+
+	/**
+	 * Accounts that were the current one, only to hide their names in a message.
+	 *
+	 * @var array<int, \WP_User>
+	 */
+	public static array $users = array();
+
+	/**
+	 * Changes made to the site.
+	 *
+	 * @var array<int, array<string, string>>
+	 */
+	public static array $changes = array();
+
+	/**
+	 * An administrator logged in, and the option to record it is on.
+	 *
+	 * @var bool
+	 */
+	public static bool $admin_login = false;
+
+	/**
 	 * A pull was answered: the request is not recorded.
 	 *
 	 * @var bool
