@@ -90,7 +90,7 @@ service:
   repeat that comes after a rollover is stored again.
 - `max_retries`: with the default, 2, events are given up soon after Elasticsearch stops answering.
 - `queue_size`: with the default, 10, our Collector only stored 140 events in the first two minutes. With 10000, it stored 6,000 in
-  less than 20 seconds.
+  less than 30 seconds.
 
 Tested with version 0.167.0 of the Collector and Elasticsearch 9.6.0, security turned off, on the events of a real WordPress: first read,
 new events, file renamed while the Collector runs and while it is stopped, restart, Collector killed while Elasticsearch did not answer, and

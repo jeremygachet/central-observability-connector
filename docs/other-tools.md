@@ -18,7 +18,8 @@ Two ways to bring the events into your monitoring:
 
 Every configuration below was run on the events of a WordPress 7.2 with version 0.2.0 of this plugin: first read of several pages, new
 events, then restart; in part A, also renaming of the file. The stop of the destination while events were waiting was tested with the lines
-of version 0.1.0, except for the OpenTelemetry Collector. Versions: Filebeat, Logstash and Elasticsearch 9.6.0, Vector 0.64.0, Fluent Bit
+of version 0.1.0, except for the OpenTelemetry Collector. Of Logstash `http_poller`, only the repeated first read was run again with 0.2.0.
+Versions: Filebeat, Logstash and Elasticsearch 9.6.0, Vector 0.64.0, Fluent Bit
 5.2.2, Grafana Alloy 1.23.0 with Loki 3.7.11, OpenTelemetry Collector 0.167.0, curl 8.23.0. They are examples: replace the addresses, and
 add the account of your destination.
 
