@@ -23,7 +23,7 @@ const KNOWN_BYTES       = 65536;
 const FOLDED_BYTES      = 524288; // One character can become eighteen.
 const MAX_KEPT_REQUEST  = 262144; // Half of MAX_EXAMINED_BYTES, as hosts are compared with the request twice.
 const WORD_BYTES        = 64; // A longer word is hidden without being compared: the cost of comparing grows with the cube of its length.
-const CACHED_CHARACTERS = 4096; // Different characters of one text whose replacement is remembered.
+const CACHED_CHARACTERS = 4096; // Different characters of one text whose replacement is remembered, if it changes them.
 const KNOWN_SPANS       = 5000; // Values that overlap can be found many thousand times: above, there is no message.
 // Twice the most that was measured, 4.1 MB for the values and the message together; without KNOWN_SPANS it would be 33 MB. Running out of memory a second time would stop PHP before the shutdown functions of other plugins.
 const LEAST_FREE_MEMORY = 8388608;
@@ -165,7 +165,7 @@ function change_characters( string $text, callable $change ): string {
 		'/[\xC2-\xDF][\x80-\xBF]|[\xE0-\xEF][\x80-\xBF]{2}|[\xF0-\xF4][\x80-\xBF]{3}|[\x80-\xFF]/',
 		function ( array $m ) use ( &$known, $change ): string {
 			$new = $known[ $m[0] ] ?? $change( $m[0] );
-			if ( count( $known ) < CACHED_CHARACTERS ) {
+			if ( $new !== $m[0] && count( $known ) < CACHED_CHARACTERS ) { // The others could fill it, and hide a letter that comes back.
 				$known[ $m[0] ] = $new;
 			}
 			return $new;
@@ -184,8 +184,8 @@ function change_characters( string $text, callable $change ): string {
  * @param string $text Text.
  */
 function without_accents( string $text ): string {
-	// Slow for a text with thousands of different characters. From U+3000 on, there are many, and none becomes a letter from a to z.
-	return change_characters( $text, fn( string $character ): string => strlen( $character ) > 1 && $character >= "\xE3" ? $character : remove_accents( $character, 'en_US' ) );
+	// remove_accents() is slow, and only useful for these. What is not valid UTF-8 gives false, and goes there too.
+	return change_characters( $text, fn( string $character ): string => 0 === preg_match( '~[\p{Latin}\p{Sc}]~u', $character ) ? $character : remove_accents( $character, 'en_US' ) );
 }
 
 /**

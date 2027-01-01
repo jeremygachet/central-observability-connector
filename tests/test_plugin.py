@@ -712,7 +712,7 @@ class OutgoingCalls(unittest.TestCase):
     def test_cost_of_comparing_a_host(self):
         # At the limit of size, with what costs most: accents, signs and beginnings of the name. The memory must stay under what is asked to be free.
         # The size is a multiple of six, which keeps the marks whole.
-        for text in ("\u00e9", "e\u0301", "jane ", "jane-", "%C3%A9", " ", "\\xE9", *self.MARKS, "\\\\u00e9", "%252525C3%252525A9"):
+        for text in ("\u00e9", "e\u0301", "jane ", "jane-", "%C3%A9", " ", "\\xE9", "\u0281", "\\xF7", *self.MARKS, "\\\\u00e9", "%252525C3%252525A9"):
             with self.subTest(text):
                 ms, memory, host = self.cost(text, f"$_POST = array( 'x' => substr( str_repeat( \"{text}\", 500000 ), 0, 499998 ) );",
                                              "outgoing_host( 'jane-dupont.myshopify.example' )")
