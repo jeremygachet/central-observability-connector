@@ -26,7 +26,7 @@ Status: **OK**, **Exception** (a tool complains, with the reason), **To decide**
 | 12 | No spam in the public pages | OK | Five tags, no affiliate link, no competitor named in `readme.txt` |
 | 13 | Use the libraries of WordPress | OK | No library is bundled |
 | 14 | Avoid frequent commits | OK | Concerns the SVN repository after a submission |
-| 15 | Increase the version for each release | OK | `test_build.py` compares the main file, `readme.txt` and `CHANGELOG.md`; the release workflow also compares the tag |
+| 15 | Increase the version for each release | OK | `test_build.py` compares the main file, `readme.txt`, `CHANGELOG.md` and the collector. The tag is made by hand, see [Contributing](../CONTRIBUTING.md#release) |
 | 16 | Complete plugin at submission | OK | |
 | 17 | Respect trademarks | OK | Neither the name nor the slug contains the mark of another. GitHub, IPsum and others are only named to say what is contacted or tested, with a line that denies any affiliation |
 | 18 | The directory may change its rules | OK | Nothing to do |
@@ -60,7 +60,7 @@ only if the administrator ticks the box.
 | Translation | OK | Literal texts, text domain equal to the slug, `.pot` and French translation in `languages/`. `load_plugin_textdomain()` is only called before WordPress 6.8, which needs it for a bundled translation |
 | Headers and `readme.txt` | OK | Checked by Plugin Check. Short description under 150 characters, "Tested up to" in `readme.txt` only |
 | Contributors | **To decide** | `jeremygachet` must be an account on WordPress.org; not checked |
-| Versions declared | OK | WordPress 6.5 and PHP 8.1 are the lowest versions on which the whole test suite runs. The matrix is in `.github/workflows/ci.yml` |
+| Versions declared | OK | WordPress 6.5 and PHP 8.1 are the lowest versions supported. Before each release, the whole test suite is run by hand on them: see [Contributing](../CONTRIBUTING.md#release) |
 | Only useful files in the zip | OK | `test_build.py` compares the exact list. The collector is not in the zip: it does not run on the site |
 | Name of the main file, folder and slug | OK | `central-observability-connector` |
 
@@ -76,7 +76,7 @@ Three new options, all off after an installation (`test_off_by_default`) and aft
 | Option | Personal data? |
 |---|---|
 | PHP warnings: number, file and line of the first one | No. Off because it adds a function around the whole site |
-| Text of error messages | **Possible.** What has a recognisable shape, and what the visitor sent, is masked first (`tests/message-cases.php`). A name read from the database is not recognised. The checkbox says so |
+| Text of error messages | **Possible.** What has a recognisable shape, and what the visitor sent, is masked first (`tests/message-cases.php`). A name read from the database or from an uploaded file is not recognised. The checkbox says so |
 | Administrator logins: date and time, no name | **Possible.** On a site with a single administrator, the date is about that person. The checkbox says so |
 
 ### Why there is no exporter or eraser
