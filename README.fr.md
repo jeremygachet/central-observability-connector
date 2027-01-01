@@ -54,8 +54,15 @@ d'attaques, puis oubliés : seule reste la catégorie de l'attaque. L'adresse IP
 seulement si vous activez cette liste : il reste le mot `malicious` ou `suspicious`, pas l'adresse. Rien n'est bloqué. Le texte des messages
 d'erreur n'est pas enregistré non plus, sauf si vous activez son option.
 
-L'extension fonctionne donc **sans donnée personnelle par défaut**. Deux des options ci-dessous peuvent changer cela : les messages
-d'erreur et les connexions des administrateurs.
+**Par défaut, aucun champ n'est prévu pour une donnée personnelle.** Mais deux choses peuvent encore dire quelque chose d'une personne, même
+si toutes les options sont désactivées :
+
+- la date de chaque requête vers la page de connexion ou l'administration, et de chaque modification du site, quand une seule personne
+  gère le site ;
+- un nom technique qui contient le nom d'une personne : serveur appelé, chemin REST, thème, extension, fichier, tâche planifiée. Voyez
+  [Les noms qui peuvent apparaître](#les-noms-qui-peuvent-apparaître).
+
+Deux des options ci-dessous peuvent en ajouter : les messages d'erreur et les connexions des administrateurs.
 
 ### Trois options, toutes désactivées
 
@@ -71,7 +78,7 @@ La même page a deux autres cases, qui concernent les attaques :
 
 | Case | Au départ | À savoir |
 |---|---|---|
-| Reconnaître les attaques connues dans l'adresse demandée | **activée** | Tout se passe sur votre site, et rien n'en sort pour cela |
+| Reconnaître les attaques connues dans l'adresse demandée | **activée** | Aucun service extérieur n'est contacté. Seule la catégorie de l'attaque est enregistrée |
 | Comparer l'adresse IP des visiteurs à une liste publique d'adresses malveillantes | désactivée | Une fois par jour, votre serveur télécharge la liste depuis GitHub, qui voit l'adresse IP de votre serveur. Les adresses de vos visiteurs ne sont pas envoyées |
 
 ### Ce que le masquage des messages fait, et ne fait pas

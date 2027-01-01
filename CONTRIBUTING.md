@@ -9,7 +9,8 @@ Bug reports and pull requests are welcome. For a large change, please open an is
 - **Never recorded:** page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token,
   submitted content. No field may hold them, whatever the options. The text of an error is the only place where one can slip through: hence
   the next rule.
-- **What can say something about a person is an option, off by default**, that no update turns on, with a text next to the checkbox and in the
+- **Anything new that can say something about a person is an option, off by default** (the exceptions are dates and technical names, see
+  the README), that no update turns on, with a text next to the checkbox and in the
   privacy text. The text of an error always goes through `mask_message()`. Never call this a guarantee: it lets some names through, and
   `tests/message-cases.php` lists its known limits.
 - Any new field needs a line in [docs/event-format.md](docs/event-format.md), with its OpenTelemetry attribute, a check in

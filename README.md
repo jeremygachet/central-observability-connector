@@ -61,7 +61,13 @@ category of the attack is kept. The IP address is only compared with a list of m
 word `malicious` or `suspicious` is kept, not the address. Nothing is blocked. The text of error messages is not recorded either, unless you
 turn its option on.
 
-So the plugin works **without personal data by default**. Two of the options below can change that: error messages and administrator logins.
+**No field is meant for personal data by default.** But two things can still say something about a person, even with every option off:
+
+- the date of each request to the login page or the administration, and of each change made to the site, when one person runs the site;
+- a technical name that contains a person's name: server called, REST path, theme, plugin, file, scheduled task. See
+  [Names that can appear](#names-that-can-appear).
+
+Two of the options below can add more: error messages and administrator logins.
 
 ### Three options, all off
 
@@ -77,7 +83,7 @@ The same page has two other boxes, which concern attacks:
 
 | Box | At first | What to know |
 |---|---|---|
-| Recognise known attacks in the requested address | **on** | Everything happens on your site, and nothing leaves it for this |
+| Recognise known attacks in the requested address | **on** | No outside service is contacted. Only the category of the attack is recorded |
 | Compare visitors' IP addresses with a public list of malicious addresses | off | Once a day, your server downloads the list from GitHub, which sees the IP address of your server. The addresses of your visitors are not sent |
 
 ### What the masking of messages does, and does not do

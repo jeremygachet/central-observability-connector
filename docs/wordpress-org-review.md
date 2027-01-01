@@ -55,7 +55,7 @@ only if the administrator ticks the box.
 | Cron | OK | Two daily tasks, removed at deactivation |
 | Deactivation | OK | The table is emptied. If a lock prevents it, deactivation still completes and one page, or a WP-CLI warning, says what remains (`test_long_lock_warns_and_purges_later`), unless another plugin redirects first (`test_another_plugin_redirects_during_a_bulk_deactivation`) |
 | Uninstall | OK | `uninstall.php` removes the table, options, tasks and files (`test_no_trace_left`). If the table is locked, the deletion is refused and nothing is lost (`test_activation_and_deletion_do_not_wait_for_the_lock`). Copies in the user's backups remain |
-| Privacy | OK | No personal data is stored by default (`test_no_sensitive_value_in_the_database`). Two options can change that, off until an administrator ticks them, each with an explanation next to it: see [Data and options](#data-and-options). The text for the privacy policy, given through `wp_add_privacy_policy_content()`, names what is recorded and follows the options (`test_privacy_text_follows_the_options`) |
+| Privacy | OK | No field is meant for personal data by default (`test_no_sensitive_value_in_the_database`). Dates and technical names can still say something about a person, and two options can add more, off until an administrator ticks them, each with an explanation next to it: see [Data and options](#data-and-options). The text for the privacy policy, given through `wp_add_privacy_policy_content()`, names what is recorded and follows the options (`test_privacy_text_follows_the_options`) |
 | Personal data exporter and eraser | None, on purpose | See [Why there is no exporter or eraser](#why-there-is-no-exporter-or-eraser) |
 | Translation | OK | Literal texts, text domain equal to the slug, `.pot` and French translation in `languages/`. `load_plugin_textdomain()` is only called before WordPress 6.8, which needs it for a bundled translation |
 | Headers and `readme.txt` | OK | Checked by Plugin Check. Short description under 150 characters, "Tested up to" in `readme.txt` only |
@@ -68,8 +68,12 @@ only if the administrator ticks the box.
 
 New in 0.2.0, always recorded: files and lines that led to a fatal error (never the arguments), scheduled tasks that fail, number of e-mails not
 sent, calls to other servers (host of the worst one, never the address or parameters), changes made to the site (never who made them),
-number of administrators. None of this describes a visitor, and a host that the visitor has just sent is hidden
-(`test_host_sent_by_the_visitor`).
+number of administrators. No field is meant for personal data, and a host that the visitor has just sent is hidden
+(`test_host_sent_by_the_visitor`). Two things can still say something about a person, and the suggested privacy text tells the owner so:
+
+- the date of each request to the login page or the administration, and of each change, when one person runs the site;
+- a technical name that contains a person's name: a server called (`smith.com` after "Smith", or a host given earlier and called by WP-Cron),
+  a REST path added under a WordPress route (`/wp/v2/posts/smith`), a theme, plugin, PHP file, exception class, post type or scheduled task.
 
 Three new options, all off after an installation (`test_off_by_default`) and after an update (`test_update_from_the_first_version`):
 
