@@ -2487,7 +2487,7 @@ class Settings(unittest.TestCase):
         page = self.admin(SETTINGS)[2]
         self.assertEqual(shown(page), {"detect_threats"})
         for text in ("raw.githubusercontent.com", "IP address of your server", "This cannot be guaranteed", "Customer Smith not found",
-                     "Only if no other plugin", "single administrator"):
+                     "from an uploaded file", "the name of a form field", "Only if no other plugin", "single administrator"):
             self.assertIn(text, page)
         n = self.nonce(page, "centobs_save_options")
         for ticked in ({"ip_list"}, {"error_messages"}, {"php_warnings"}, {"admin_logins"}, set(names), set()):

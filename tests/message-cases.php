@@ -484,6 +484,11 @@ namespace CentralObservabilityConnector {
 
 	request( post: array( 'Dupont' => '1' ) );
 	expect( 'Client Dupont unknown', 'Client Dupont unknown', known_request_values( '' ) );    // Name of a field, not its value.
+	$upload = tempnam( sys_get_temp_dir(), 'coc' );
+	file_put_contents( $upload, "name,city\nDupont,Paris\n" );
+	request( files: array( 'f' => array( 'name' => 'customers.csv', 'tmp_name' => $upload ) ) );
+	expect( 'Line 2: Dupont refused', 'Line 2: Dupont refused', known_request_values( '' ) );  // Content of an uploaded file: only its name is compared.
+	unlink( $upload );
 	request();
 
 	// When the regex engine gives up, nothing is shown.
