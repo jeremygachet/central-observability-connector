@@ -115,6 +115,7 @@ namespace CentralObservabilityConnector {
 		expect( "Can't convert {quoted}", "Can't convert 'int' object, it isn't \"valid\"" );
 		expect( 'Duplicate entry {quoted}', "Duplicate entry 'jane' for key 'users.email'" );
 		expect( 'Unclosed {quoted}', 'Unclosed "jane smith was here' );
+		// In two pieces: a false key, which would look like a real one to the tools that search for secrets.
 		expect( 'Key {token} rejected', 'Key sk_' . 'live_4eC39HqLyjWDarjtT1zdp7dc rejected' );
 		expect( 'Order {number} and phone {number}', 'Order 1234567 and phone +33 6 12 34 56 78' );
 		expect( 'open({path}): failed', 'open(/home/jane/private/a.txt): failed' );
