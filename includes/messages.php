@@ -184,7 +184,8 @@ function change_characters( string $text, callable $change ): string {
  * @param string $text Text.
  */
 function without_accents( string $text ): string {
-	return change_characters( $text, fn( string $character ): string => remove_accents( $character, 'en_US' ) );
+	// Slow for a text with thousands of different characters. From U+3000 on, there are many, and none becomes a letter from a to z.
+	return change_characters( $text, fn( string $character ): string => strlen( $character ) > 1 && $character >= "\xE3" ? $character : remove_accents( $character, 'en_US' ) );
 }
 
 /**
