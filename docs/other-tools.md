@@ -23,10 +23,15 @@ Versions: Filebeat, Logstash and Elasticsearch 9.6.0, Vector 0.64.0, Fluent Bit
 5.2.2, Grafana Alloy 1.23.0 with Loki 3.7.11, OpenTelemetry Collector 0.167.0, curl 8.23.0. They are examples: replace the addresses, and
 add the account of your destination.
 
-**Same event, same identifier.** `event_id` is only unique within one site. Everywhere below, the identifier of a document is made from
-`site` **and** `event_id`, and the destination refuses a second document with the same one (`create`). After a restored backup, or when the
-plugin is deactivated then activated, the site numbers its events again: up to 3 days of events can then arrive twice under other
-identifiers, whatever the tool.
+**Same event, same identifier.** `event_id` is only unique within one site. With Filebeat, Logstash and Vector, the identifier of a
+document is made from `site` **and** `event_id`, and Elasticsearch refuses a second document with the same one (`create`). Fluent Bit makes
+it from the whole event, which contains both. The OpenTelemetry Collector sends both in `log.record.uid`. Loki has no identifier: it
+stores a repeated event twice.
+
+**When the site numbers its events again:**
+
+- After a restored backup, up to 3 days of events can arrive twice, under other identifiers.
+- Deactivating the plugin empties its table. Nothing arrives twice, but the events that were not pulled yet are lost.
 
 ## A. Read the file of the collector
 
@@ -42,7 +47,9 @@ python3 collector.py --url https://example.com --site example.com --format flat 
 - The files are readable only by the account of the collector (0600): run your tool under the same account.
 - One file never holds both formats: the collector refuses a file that starts with the other one.
 - At 50 MB the file is renamed to `.ndjson.1` and replaces the previous one. Tools that recognise a renamed file watch both names, so
-  that nothing is lost if this happens while they are stopped.
+  that nothing is lost if this happens once while they are stopped.
+- **Only one renamed file is kept.** A tool that is still stopped at the next renaming loses what it had not read. A file holds about
+  190,000 ordinary requests with `--format flat`.
 
 ### OpenTelemetry Collector
 
@@ -236,8 +243,8 @@ and the headers of the answer are described in the [pull protocol](event-format.
 - **Plain permalinks:** if `/wp-json/` does not exist on the site, the address is
   `https://example.com/?rest_route=/central-observability-connector/v1/events`, and the parameters follow with `&` instead of `?`.
 - **Fields are not checked.** If the site records the text of error messages, the second search for e-mail addresses and links, made by the
-  collector, does not happen either. A hacked site can send any field, of any size: do not let an event choose its `site`, its identifier or its
-  destination. The configurations below take care of these three.
+  collector, does not happen either. A hacked site can send any field, of any size: do not let an event choose its `site`, its identifier or
+  its destination. The configurations below take care of these three.
 - One reader per site: `buffer_dropped` is counted for a single one.
 
 ### Filebeat, `cel` input
@@ -318,7 +325,7 @@ setup.template.enabled: false
 
 ### curl, in a script
 
-Appends to a file that any tool of part A can read, with the same field names. Needs curl 7.84 or later.
+Appends to a file that any tool of part A can read, with the same field names. Needs curl 7.84 or later, and [jq](https://jqlang.org/).
 
 ```sh
 #!/bin/sh
@@ -329,16 +336,21 @@ url=https://example.com/wp-json/central-observability-connector/v1/events
 cd /var/lib/centobs
 stream='' after=0 checkpoint=0 pages=0 more=1
 [ ! -s position ] || read -r stream after checkpoint < position
+# After a crash or a full disk, the last line may be cut: the next one must not stick to it.
+[ ! -s events.ndjson ] || [ -z "$(tail -c 1 events.ndjson)" ] || echo >> events.ndjson
 while [ "$more" = 1 ] && [ "$pages" -lt 50 ]; do
   : > page
   curl -fsS --proto =https --max-time 120 --max-filesize 5000000 -H @token.header -o page \
     -w '%header{x-centobs-stream} %header{x-centobs-cursor} %header{x-centobs-checkpoint} %header{x-centobs-count} %header{x-centobs-more}\n' \
     -G -d "stream=$stream" -d "after=$after" -d "checkpoint=$checkpoint" -d limit=1000 "$url" > answer
   read -r stream after checkpoint count more < answer
-  if [ "$(grep -c '^{"event_id":' page || true)" != "$count" ]; then
+  # Only ordinary field names, then our own "site": an event can choose neither its site nor its destination ("@metadata").
+  grep '^{"event_id":' page | jq -c --arg site "$site" \
+    'with_entries(select(.key | test("\\A(@timestamp|[a-z_]+)\\z"))) + {site: $site}' > clean
+  if [ "$(grep -c '^{"event_id":' clean || true)" != "$count" ]; then
     echo "cut answer, or not from the plugin" >&2; exit 1
   fi
-  sed "s/^{/{\"site\":\"$site\",/" page >> events.ndjson
+  cat clean >> events.ndjson
   echo "$stream $after $checkpoint" > position.tmp
   mv position.tmp position
   pages=$((pages + 1))
@@ -348,7 +360,10 @@ done
 - `token.header`, readable by this account only, contains one line: `X-Centobs-Token: centobs_...`. curl reads it from the file, so the
   token does not appear in the list of processes. curl does not follow redirects unless you add `-L`: do not.
 - Run it every minute with cron or a systemd timer, never twice at the same time (`flock -n`).
-- If the machine stops between the last two steps, one page is written twice: refuse repeats at the destination, as in part A.
+- A line that is not valid JSON, or a number of events other than the one announced by the site, stops the script: nothing of that page is
+  written, the position does not move, and the same page is asked again next time. Watch its exit code.
+- If the machine stops after `cat` and before the position is saved, one page is written twice: refuse repeats at the destination, as in
+  part A. If it stops during `cat`, one line can also be cut: your tool must ignore a line that is not valid JSON.
 - Nothing limits the size of `events.ndjson`: rotate it, for example with logrotate.
 
 ### Logstash, `http_poller` (small sites only)
