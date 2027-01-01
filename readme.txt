@@ -8,7 +8,7 @@ Stable tag: 0.2.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Records durations, errors and site state, without personal data by default, for a collector you run to pull into your own monitoring stack.
+Records durations, errors and site state, with no field for personal data by default, for a collector you run to pull into your monitoring stack.
 
 == Description ==
 
@@ -34,9 +34,14 @@ They are off after an installation, and an update never turns them on.
 
 **What it never records**
 
-Page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token, submitted content. The page address and the browser name are compared in memory with descriptions of attacks, then forgotten. So is the IP address, with the list of malicious addresses, only if you turn that list on. The text of error messages is not recorded either, unless you turn its option on. So the plugin works without personal data by default.
+Page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token, submitted content. The page address and the browser name are compared in memory with descriptions of attacks, then forgotten. So is the IP address, with the list of malicious addresses, only if you turn that list on. The text of error messages is not recorded either, unless you turn its option on.
 
-Technical names chosen by your developers can appear: post types, namespaces of REST routes, theme and plugin folders, PHP files, exception classes, scheduled tasks, and servers that your site calls.
+**What can still concern a person**
+
+No field is meant for personal data by default, but two things can still say something about a person, even with every option off:
+
+* The date of each request to the login page or the administration, and of each change made to the site, when one person runs the site.
+* A technical name that contains a person's name: server called, REST path, theme, plugin, PHP file, exception class, post type, scheduled task.
 
 **What it cannot see**
 

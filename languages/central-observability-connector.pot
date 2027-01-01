@@ -9,7 +9,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"POT-Creation-Date: 2027-01-01T00:25:51+00:00\n"
+"POT-Creation-Date: 2027-01-01T00:50:56+00:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "X-Generator: WP-CLI 2.12.0\n"
 "X-Domain: central-observability-connector\n"
@@ -26,7 +26,7 @@ msgstr ""
 
 #. Description of the plugin
 #: central-observability-connector.php
-msgid "Records durations, errors and site state, without personal data by default, for a collector you run to pull into your own monitoring stack."
+msgid "Records durations, errors and site state, with no field for personal data by default, for a collector you run to pull into your monitoring stack."
 msgstr ""
 
 #. Author of the plugin
@@ -92,11 +92,11 @@ msgid "Settings"
 msgstr ""
 
 #: includes/settings.php:32
-msgid "Central Observability Connector stores technical measurements in your database: date, kind of page, duration, status code, PHP errors with their file, number of e-mails that could not be sent, name of a server that your site calls and that fails or is slow, name of a scheduled task that fails, category of a recognised attack, number of failed logins, changes to plugins, themes and WordPress, number of administrators, versions, name of your theme and, if you turn on the list of malicious addresses, whether the address of the visitor is on it (\"malicious\" or \"suspicious\"). It stores no IP address, page address, browser name, user name or cookie. That list is downloaded by your server; visitors' addresses are not sent to anyone."
+msgid "Central Observability Connector stores technical measurements in your database: date, kind of page, duration, status code, PHP errors with their file, number of e-mails that could not be sent, name of a server that your site calls and that fails or is slow, name of a scheduled task that fails, category of a recognised attack, number of failed logins, changes to plugins, themes and WordPress, number of administrators, versions, name of your theme and, if you turn on the list of malicious addresses, whether the address of the visitor is on it (\"malicious\" or \"suspicious\"). It has no field for an IP address, page address, browser name, user name or cookie. No field is meant for personal data, but two things can still say something about a person: the date of each request to the login page or the administration and of each change, when one person runs the site, and a technical name that contains the name of a person (server called, REST path, theme, plugin, file, scheduled task). That list is downloaded by your server; visitors' addresses are not sent to anyone."
 msgstr ""
 
 #: includes/settings.php:33
-msgid "To keep this site working and secure, we record technical measurements about each request: its date, the kind of page, how long it took, whether it failed and whether a login failed. Your IP address and the address you request may be compared, in memory only, with descriptions of known attacks and a list of malicious addresses. They are not stored: only the category of the attack, or the word \"malicious\" or \"suspicious\", is. The measurements are deleted from this site after about three days and may be copied to our monitoring system."
+msgid "To keep this site working and secure, we record technical measurements about each request: its date, the kind of page, how long it took, whether it failed and whether a login failed. Your IP address, the address you request and the name of your browser may be compared, in memory only, with descriptions of known attacks and a list of malicious addresses. They are not stored: only the category of the attack, or the word \"malicious\" or \"suspicious\", is. The measurements are deleted from this site after about three days and may be copied to our monitoring system."
 msgstr ""
 
 #: includes/settings.php:35
@@ -309,7 +309,7 @@ msgid "Revoke access"
 msgstr ""
 
 #: includes/settings.php:295
-msgid "This plugin records how long pages take, errors and the state of the site. By default, it stores no page address, search, IP address, name or e-mail."
+msgid "This plugin records how long pages take, errors and the state of the site. It has no field for a page address, search, IP address, user name or e-mail."
 msgstr ""
 
 #: includes/settings.php:296
