@@ -45,13 +45,14 @@ s'il y a quelque chose à dire :
 **Quand le site change :** extension ou thème installé, mis à jour, activé, désactivé ou supprimé, WordPress mis à jour, éditeur de
 fichiers utilisé, nouvel administrateur. Jamais qui l'a fait.
 
-**Une fois par heure :** versions, nom du thème, et compteurs : extensions, mises à jour en attente, administrateurs, tâches planifiées
-en retard.
+**Au plus une fois par heure, quand le collecteur relève les mesures :** versions, nom du thème, et compteurs : extensions, mises à jour en
+attente, administrateurs, tâches planifiées en retard.
 
 **Jamais enregistré ni transmis :** adresse de la page, paramètres, slug, mots cherchés, adresse IP, navigateur, page d'origine, cookies,
-nom d'utilisateur, e-mail, jeton, contenu envoyé. L'adresse de la page, l'adresse IP et le navigateur sont comparés en mémoire, puis
-oubliés : seuls restent une catégorie ou le mot `malicious` ou `suspicious`. Rien n'est bloqué. Le texte des messages d'erreur n'est pas
-enregistré non plus, sauf si vous activez son option.
+nom d'utilisateur, e-mail, jeton, contenu envoyé. L'adresse de la page et le nom du navigateur sont comparés en mémoire à des descriptions
+d'attaques, puis oubliés : seule reste la catégorie de l'attaque. L'adresse IP n'est comparée qu'à une liste d'adresses malveillantes, et
+seulement si vous activez cette liste : il reste le mot `malicious` ou `suspicious`, pas l'adresse. Rien n'est bloqué. Le texte des messages
+d'erreur n'est pas enregistré non plus, sauf si vous activez son option.
 
 L'extension fonctionne donc **sans donnée personnelle par défaut**. Deux des options ci-dessous peuvent changer cela : les messages
 d'erreur et les connexions des administrateurs.
@@ -64,27 +65,36 @@ Elles sont dans Réglages > Observabilité. Elles sont désactivées après une 
 |---|---|---|
 | Compter les avertissements PHP | Nombre d'avertissements de chaque requête, fichier et ligne du premier | Ajoute une petite fonction autour de tout le site. Ne compte rien si une autre extension gère déjà les erreurs de PHP |
 | Enregistrer le texte des messages d'erreur | Texte des erreurs fatales, du premier e-mail en échec et, si vous les comptez, du premier avertissement. 300 caractères au plus | **Peut contenir des données personnelles**, voir ci-dessous |
-| Enregistrer les connexions des administrateurs | Date et heure de chaque connexion d'un administrateur, sans son nom | S'il n'y a qu'un administrateur, cela montre quand cette personne travaille |
+| Enregistrer les connexions des administrateurs | Date et heure de chaque connexion d'un administrateur, sans son nom. Si vous utilisez la liste d'adresses malveillantes, aussi la présence ou non de l'adresse dans cette liste | S'il n'y a qu'un administrateur, cela montre quand cette personne travaille |
+
+La même page a deux autres cases, qui concernent les attaques :
+
+| Case | Au départ | À savoir |
+|---|---|---|
+| Reconnaître les attaques connues dans l'adresse demandée | **activée** | Tout se passe sur votre site, et rien n'en sort pour cela |
+| Comparer l'adresse IP des visiteurs à une liste publique d'adresses malveillantes | désactivée | Une fois par jour, votre serveur télécharge la liste depuis GitHub, qui voit l'adresse IP de votre serveur. Les adresses de vos visiteurs ne sont pas envoyées |
 
 ### Ce que le masquage des messages fait, et ne fait pas
 
 Avant d'enregistrer un message, l'extension remplace ceci par des mots comme `{email}` ou `{request}` :
 
 - adresses e-mail et IP, liens, chemins de fichiers, texte entre guillemets, longs codes, nombres de quatre chiffres ou plus ;
-- ce que le visiteur a envoyé, et le nom du compte connecté.
+- ce que le visiteur a envoyé dans l'adresse, un formulaire ou des cookies, le nom des fichiers envoyés, et le nom du compte connecté.
 
-Si elle ne peut pas comparer le message à tout ce que le visiteur a envoyé, par exemple un très gros formulaire, elle n'enregistre aucun
-message. Le collecteur vérifie ensuite une deuxième fois, et retire un message qui contient encore un e-mail, un lien ou une adresse IPv4.
+S'il y a trop de choses à comparer, par exemple un très gros formulaire, elle n'enregistre aucun message. Le collecteur vérifie ensuite une
+deuxième fois, et retire un message qui contient encore un e-mail, un lien ou une adresse IPv4.
 
 **Ce n'est pas une garantie.** Un message peut encore contenir :
 
 - un nom ou une adresse postale lus dans votre base : « Client Dupont introuvable » ;
+- ce que contient un fichier envoyé, car seul le nom du fichier est comparé : « Ligne 2 : Dupont, Paris refusée » ;
+- le nom d'un champ de formulaire, car seule sa valeur est comparée ;
 - une valeur que le code du site a transformée, comme un nom écrit à l'envers ;
 - un nombre d'un à trois chiffres, comme un âge ;
 - un nom de fichier avec des espaces, ou un nom de serveur, hors des guillemets.
 
-N'activez cette option que si votre politique de confidentialité le permet. WordPress propose un texte à adapter dans son guide de politique
-de confidentialité, dans le menu Réglages.
+N'activez cette option que si votre politique de confidentialité le permet. WordPress propose un texte à adapter dans
+Réglages > Confidentialité > Guide de politique.
 
 ### Les noms qui peuvent apparaître
 
@@ -93,9 +103,12 @@ Quelques noms choisis par vous ou vos développeurs peuvent apparaître :
 - le nom technique d'un type de contenu (`page:book`) ;
 - l'espace de noms des routes REST d'une extension (`rest:/shop/v3/{...}`). La suite du chemin est masquée. **Un chemin ajouté par une
   extension sous une route de WordPress, comme `/wp/v2/posts/dupont`, ne se distingue pas de WordPress et peut être enregistré en entier** ;
-- le nom du dossier de votre thème, et celui d'une extension ou d'un thème installé, mis à jour ou supprimé ;
+- le nom du dossier de votre thème, et celui d'une extension ou d'un thème installé, mis à jour, activé, désactivé, supprimé ou
+  modifié dans WordPress ;
 - le nom d'une tâche planifiée qui a échoué, comme `boutique_envoyer_rappels`. Ce qui ressemble à un identifiant est masqué ;
-- le nom d'un serveur que votre site appelle, comme `api.example.com`. Un nom que le visiteur vient d'envoyer est masqué ;
+- le nom d'un serveur que votre site appelle, comme `api.example.com`. Un nom que le visiteur vient d'envoyer est masqué,
+  mais pas un nom construit à partir de ce qu'il a envoyé : `dupont.com` après « Dupont » est enregistré. S'il a envoyé `example.com`,
+  `api.example.com` est masqué, mais pas `v2.api.example.com` ;
 - après une erreur, la classe de l'exception et le fichier de l'extension ou du thème, comme `plugins/boutique-dupont/panier.php`.
   Un fichier placé dans un dossier `cache`, `tmp` ou `uploads` est noté `other`.
 
@@ -124,6 +137,12 @@ prenez [`collector/collector.py`](collector/collector.py) dans ce dépôt.
 Prévoyez une relance automatique : le collecteur réessaie si le site ne répond pas, mais s'arrête si le disque est plein. Il reprend ensuite
 où il en était. Donnez à chaque site ses propres fichiers d'état et de sortie. Les options du collecteur et de l'extension sont décrites
 dans le [README anglais](README.md#collector-options).
+
+À 50 Mo, le fichier de sortie est renommé `exemple.jsonl.1` et remplace le précédent : **un seul ancien fichier est gardé**. Si votre
+supervision ne l'a pas lu avant le renommage suivant, ses événements sont perdus.
+
+Pour couper l'accès, utilisez le bouton « Couper l'accès » dans Réglages > Observabilité : plus personne ne peut alors relever les mesures.
+Pour changer de jeton, refaites les étapes 1 et 2 avec un nouveau fichier, puis relancez le collecteur avec ce fichier.
 
 ### Mettre à jour le collecteur en premier
 

@@ -52,11 +52,13 @@ something to say:
 **When the site changes:** plugin or theme installed, updated, activated, deactivated or deleted, WordPress updated, file editor used,
 new administrator. Never who did it.
 
-**Once an hour:** versions, name of the theme, and counters: plugins, pending updates, administrators, late scheduled tasks.
+**At most once an hour, when the collector pulls:** versions, name of the theme, and counters: plugins, pending updates, administrators,
+late scheduled tasks.
 
 **Never recorded or sent:** page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token,
-submitted content. The page address, IP address and browser name are compared in memory with descriptions of attacks, then forgotten: only a
-category or the word `malicious` or `suspicious` is kept. Nothing is blocked. The text of error messages is not recorded either, unless you
+submitted content. The page address and the browser name are compared in memory with descriptions of attacks, then forgotten: only the
+category of the attack is kept. The IP address is only compared with a list of malicious addresses, and only if you turn that list on: the
+word `malicious` or `suspicious` is kept, not the address. Nothing is blocked. The text of error messages is not recorded either, unless you
 turn its option on.
 
 So the plugin works **without personal data by default**. Two of the options below can change that: error messages and administrator logins.
@@ -69,21 +71,30 @@ They are in Settings > Observability. They are off after an installation, and an
 |---|---|---|
 | Count PHP warnings | Number of warnings of each request, file and line of the first one | Puts a small function around the whole site. Counts nothing if another plugin already handles PHP errors |
 | Record the text of error messages | Text of fatal errors, of the first e-mail that fails and, if you count them, of the first warning. 300 characters at most | **Can contain personal data**, see below |
-| Record administrator logins | Date and time of each login of an administrator, without the name | With a single administrator, it shows when that person works |
+| Record administrator logins | Date and time of each login of an administrator, without the name. If you use the list of malicious addresses, also whether the address is on it | With a single administrator, it shows when that person works |
+
+The same page has two other boxes, which concern attacks:
+
+| Box | At first | What to know |
+|---|---|---|
+| Recognise known attacks in the requested address | **on** | Everything happens on your site, and nothing leaves it for this |
+| Compare visitors' IP addresses with a public list of malicious addresses | off | Once a day, your server downloads the list from GitHub, which sees the IP address of your server. The addresses of your visitors are not sent |
 
 ### What the masking of messages does, and does not do
 
 Before a message is stored, the plugin replaces these by words such as `{email}` or `{request}`:
 
 - e-mail and IP addresses, links, file paths, text in quotation marks, long codes, numbers of four digits or more;
-- what the visitor sent, and the name of the account that is logged in.
+- what the visitor sent in the address, in a form or in cookies, the names of uploaded files, and the name of the account that is logged in.
 
-If it cannot compare a message with everything the visitor sent, for example a very large form, it records no message. The collector then
+If there is too much to compare, for example a very large form, it records no message. The collector then
 checks again, and removes a message that still contains an e-mail address, a link or an IPv4 address.
 
 **This is not a guarantee.** A message can still contain:
 
 - a name or a postal address read from your database: "Customer Smith not found";
+- what is inside an uploaded file, as only the name of the file is compared: "Line 2: Smith, Paris refused";
+- the name of a form field, as only its value is compared;
 - a value that the code of the site has changed, such as a name written backwards;
 - a number of one to three digits, such as an age;
 - a file name with spaces, or the name of a server, outside quotation marks.
@@ -98,9 +109,12 @@ Some names chosen by you or your developers can appear:
 - the namespace of a plugin's REST routes (`rest:/shop/v3/{...}`). The path behind it is hidden, because a plugin can put a name or a
   secret there. **A path that a plugin adds under a WordPress route, such as `/wp/v2/posts/smith`, is not told apart from WordPress and
   can be recorded in full**;
-- the folder names of your theme, and of a plugin or theme that is installed, updated or deleted;
+- the folder names of your theme, and of a plugin or theme that is installed, updated, activated, deactivated, deleted or edited
+  in WordPress;
 - the name of a scheduled task that failed, such as `shop_send_reminders`. Parts that look like an identifier are redacted;
-- the name of a server that your site calls, such as `api.example.com`. A name that the visitor has just sent is hidden;
+- the name of a server that your site calls, such as `api.example.com`. A name that the visitor has just sent is hidden,
+  but not one built from what they sent: `smith.com` after "Smith" is recorded. If they sent `example.com`, `api.example.com` is hidden,
+  but not `v2.api.example.com`;
 - after an error, the class of the exception and the plugin or theme file, such as `plugins/shop-for-smith/cart.php`. A file in a
   `cache`, `tmp` or `uploads` folder is recorded as `other`.
 
@@ -150,7 +164,8 @@ From 0.1.0 to 0.2.0:
 
 ### Change or remove the access
 
-To change the token, repeat steps 1 and 2 with a new file, then restart the collector with it. To close access, use the "Revoke access" button.
+To change the token, repeat steps 1 and 2 with a new file, then restart the collector with it. To close access, use the "Revoke access"
+button.
 
 ### Collector options
 
@@ -204,8 +219,8 @@ if ( 'https' === ( $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '' ) ) {
   Words typed in common search fields only count when they form an obvious attack.
 - A site that closes the REST API to anonymous visitors answers 401 to the collector: allow the route
   `/central-observability-connector/v1/events` in the plugin that closes it. The route checks the token itself.
-- **Changes made without WordPress are not seen:** files changed by FTP or by a hacker, direct writes to the database. Whoever controls the site
-  can also turn the plugin off. Set an alert for when no event arrives any more.
+- **Changes made without WordPress are not seen:** files changed by FTP or by a hacker, direct writes to the database. Whoever controls the
+  site can also turn the plugin off. Set an alert for when no event arrives any more.
 - Outgoing calls are only seen when they use the functions of WordPress, not cURL directly. An e-mail counts as failed when WordPress
   cannot hand it over: one that is lost later is not seen.
 - The name of a server given by a visitor is only hidden during the same request: if the site calls it later, in a scheduled task, it is
