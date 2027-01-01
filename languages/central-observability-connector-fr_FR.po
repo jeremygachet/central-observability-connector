@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: Central Observability Connector 0.1.0\n"
+"Project-Id-Version: Central Observability Connector 0.2.0\n"
 "Report-Msgid-Bugs-To: https://github.com/jeremygachet/central-observability-connector/issues\n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -23,11 +23,6 @@ msgstr "Central Observability Connector"
 #: central-observability-connector.php
 msgid "https://github.com/jeremygachet/central-observability-connector"
 msgstr "https://github.com/jeremygachet/central-observability-connector"
-
-#. Description of the plugin
-#: central-observability-connector.php
-msgid "Records durations, errors and site state without personal data, for a collector you run to pull into your own monitoring stack."
-msgstr "Mesure les durées, les erreurs et l'état du site sans donnée personnelle, pour un collecteur à vous qui les verse dans votre supervision."
 
 #. Author of the plugin
 #: central-observability-connector.php
@@ -79,7 +74,7 @@ msgstr "Mesures non effacées"
 msgid "Back to the plugins"
 msgstr "Retour aux extensions"
 
-#: includesull.php:96
+#: includes/pull.php:96
 msgid "The table is missing or locked."
 msgstr "La table est absente ou verrouillée."
 
@@ -331,3 +326,8 @@ msgstr "La date et l'heure de chaque connexion et, si vous utilisez la liste d'a
 #: includes/settings.php:295
 msgid "This plugin records how long pages take, errors and the state of the site. By default, it stores no page address, search, IP address, name or e-mail."
 msgstr "Cette extension mesure la durée des pages, les erreurs et l'état du site. Par défaut, elle n'enregistre ni adresse de page, ni recherche, ni adresse IP, ni nom, ni e-mail."
+
+#. Description of the plugin
+#: central-observability-connector.php
+msgid "Records durations, errors and site state, without personal data by default, for a collector you run to pull into your own monitoring stack."
+msgstr "Mesure les durées, les erreurs et l'état du site, sans donnée personnelle par défaut, pour un collecteur à vous qui les verse dans votre supervision."

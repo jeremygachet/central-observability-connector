@@ -2,8 +2,8 @@
 /**
  * Plugin Name:       Central Observability Connector
  * Plugin URI:        https://github.com/jeremygachet/central-observability-connector
- * Description:       Records durations, errors and site state without personal data, for a collector you run to pull into your own monitoring stack.
- * Version:           0.1.0
+ * Description:       Records durations, errors and site state, without personal data by default, for a collector you run to pull into your own monitoring stack.
+ * Version:           0.2.0
  * Requires at least: 6.5
  * Requires PHP:      8.1
  * Author:            Jeremy Gachet
@@ -26,7 +26,7 @@ namespace CentralObservabilityConnector;
 
 defined( 'ABSPATH' ) || exit;
 
-const VERSION          = '0.1.0';
+const VERSION          = '0.2.0';
 const EVENT_SCHEMA     = 1; // Version of docs/event-format.md, sent in every event.
 const DB_SCHEMA        = 2; // Increase when the table or the default options change.
 const RETENTION_DAYS   = 3;

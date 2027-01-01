@@ -43,7 +43,8 @@ class Build(unittest.TestCase):
         self.assertEqual(found, {f"{SLUG}.php", "uninstall.php", "readme.txt", "LICENSE"} | includes | languages)
 
     def test_files_of_the_collector_stay_out(self):
-        names = [ROOT / n for n in ("test-build.token", "test-build.state", "test-build.ndjson", "test-build.ndjson.1", "includes/test-build.token")]
+        names = [ROOT / n for n in ("test-build.token", "test-build.state", "test-build.ndjson", "test-build.ndjson.1", "test-build.jsonl",
+                                    "test-build.jsonl.1", "includes/test-build.token")]
         try:
             for f in names:
                 f.write_text("secret")
@@ -55,6 +56,8 @@ class Build(unittest.TestCase):
         finally:
             for f in names:
                 f.unlink(missing_ok=True)
+        r = subprocess.run(["git", "check-ignore", "--no-index", "tests/sample-events.otlp.jsonl"], cwd=ROOT, capture_output=True)
+        self.assertEqual(r.returncode, 1)  # The sample is not ignored.
 
     def test_refuses_a_copy_without_its_repository(self):
         # Without git, or inside another repository, git lists none of our files.

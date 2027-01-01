@@ -6,8 +6,14 @@ Bug reports and pull requests are welcome. For a large change, please open an is
 
 - Code, comments, messages and commits are in English. French is an extra: `README.fr.md` and the translation in `languages/`.
 - Write the test first, and see it fail.
-- **Never record a personal value.** Any new field needs a line in [docs/event-format.md](docs/event-format.md), a check in
-  `collector/collector.py`, and must pass the `Privacy` tests.
+- **Never recorded:** page address, parameters, slug, search terms, IP address, browser, referrer, cookies, user name, e-mail, token, submitted
+  content. No field may hold them, whatever the options. The text of an error is the only place where one can slip through: hence the next rule.
+- **What can say something about a person is an option, off by default**, that no update turns on, with a text next to the checkbox and in the
+  privacy text. The text of an error always goes through `mask_message()`. Never call this a guarantee: it lets some names through, and
+  `tests/message-cases.php` lists its known limits.
+- Any new field needs a line in [docs/event-format.md](docs/event-format.md), with its OpenTelemetry attribute, a check in
+  `collector/collector.py`, an example in `tests/sample-events.json` and `tests/sample-events.otlp.jsonl`, and must pass the `Privacy`
+  tests, which run without any option, then with all of them.
 - No dependency at run time, neither for the plugin nor for the collector.
 - Do not copy detection rules from another project: describe the attack from a public source, and add it to
   [docs/credits.md](docs/credits.md).
@@ -50,5 +56,6 @@ Then complete `languages/central-observability-connector-fr_FR.po` and run it ag
 
 ## Release
 
-1. Change the version in `central-observability-connector.php` (twice), `readme.txt` and `CHANGELOG.md`. A test compares them.
+1. Change the version in `central-observability-connector.php` (twice), `collector/collector.py`, `readme.txt` and `CHANGELOG.md`. A test
+   compares them. Then run `bin/translations.sh`, which copies it.
 2. Push a tag `v<version>`. The workflow runs the whole CI, then builds the zip and its checksum, and creates a draft release.
