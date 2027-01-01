@@ -2518,7 +2518,8 @@ class Settings(unittest.TestCase):
 
     def test_privacy_text_suggested(self):
         page = self.admin("/wp-admin/options-privacy.php?tab=policyguide")[2]
-        for text in ("Central Observability Connector stores technical measurements", "malicious", "failed logins", "name of your theme"):
+        for text in ("Central Observability Connector stores technical measurements", "malicious", "failed logins", "name of your theme",
+                     "when one person runs the site", "the name of your browser"):
             self.assertIn(text, page)
 
     def test_privacy_text_follows_the_options(self):
